@@ -883,3 +883,75 @@ test("extracts <think> tags into reasoning and preserves clean assistant content
   assert.equal(res.inlineReasoning, "Let me check step 1 and step 2.");
   assert.equal(res.content, "Final answer: 42.");
 });
+
+test("retries transient socket resets and HTTP 503 responses automatically", async () => {
+  const workspace = makeTempDir("agy-retry-ws-");
+  const sessionsDir = makeTempDir("agy-retry-sess-");
+  let attempts = 0;
+
+  const server = http.createServer(async (req, res) => {
+    for await (const _ of req) {
+      // drain
+    }
+    attempts++;
+    if (attempts === 1) {
+      // Simulate uvicorn abrupt socket close
+      req.socket.destroy();
+      return;
+    }
+    if (attempts === 2) {
+      res.writeHead(503, { "Content-Type": "text/plain" });
+      res.end("Engine busy");
+      return;
+    }
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { role: "assistant", content: "Recovered on attempt 3." },
+          },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+
+  const prevDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = workspace;
+
+  try {
+    fs.writeFileSync(
+      path.join(workspace, ".agy-local-agents.json"),
+      JSON.stringify({
+        defaultProvider: "mock",
+        defaultModel: "mock/flaky",
+        providers: {
+          mock: {
+            baseURL: `http://127.0.0.1:${addr.port}/v1`,
+            defaultModel: "flaky",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const res = await runLocalSubagent(
+      { agentName: "coder", prompt: "Hi", workingDir: workspace },
+      sessionsDir,
+    );
+    assert.equal(attempts, 3);
+    assert.match(res.output, /Recovered on attempt 3/);
+  } finally {
+    if (prevDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevDir;
+    server.close();
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(sessionsDir, { recursive: true, force: true });
+  }
+});

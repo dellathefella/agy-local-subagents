@@ -70,6 +70,7 @@ export async function callLocalChatCompletion(params: {
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    Connection: "close",
     ...(model.headers ?? {}),
   };
   if (model.apiKey) {
@@ -123,31 +124,69 @@ export async function callLocalChatCompletion(params: {
     body.max_tokens = model.maxOutputTokens;
   }
 
-  const timeoutController = new AbortController();
-  const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
-  const combinedSignal = signal
-    ? AbortSignal.any([timeoutController.signal, signal])
-    : timeoutController.signal;
+  const maxAttempts = 3;
+  const serializedBody = JSON.stringify(body);
+  let response: Response | undefined;
+  let lastError: Error | undefined;
 
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: combinedSignal,
-    });
-  } catch (err: unknown) {
-    clearTimeout(timer);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (signal?.aborted) {
       throw new Error("Task cancelled");
     }
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(
-      `Failed to reach local model server "${model.providerName}" at ${url}: ${msg}`,
-    );
-  } finally {
-    clearTimeout(timer);
+
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+    const combinedSignal = signal
+      ? AbortSignal.any([timeoutController.signal, signal])
+      : timeoutController.signal;
+
+    try {
+      response = await fetch(url, {
+        method: "POST",
+        headers,
+        body: serializedBody,
+        signal: combinedSignal,
+      });
+    } catch (err: unknown) {
+      clearTimeout(timer);
+      if (signal?.aborted) {
+        throw new Error("Task cancelled");
+      }
+      const e = err as Error & { cause?: { code?: string; message?: string } };
+      const causeDetail = e.cause
+        ? ` (${[e.cause.code, e.cause.message].filter(Boolean).join(": ")})`
+        : "";
+      const msg = `${e instanceof Error ? e.message : String(err)}${causeDetail}`;
+      lastError = new Error(
+        `Failed to reach local model server "${model.providerName}" at ${url}: ${msg}`,
+      );
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 400 * attempt));
+        continue;
+      }
+      throw lastError;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (
+      !response.ok &&
+      (response.status === 429 ||
+        response.status === 502 ||
+        response.status === 503 ||
+        response.status === 504) &&
+      attempt < maxAttempts
+    ) {
+      await response.text().catch(() => "");
+      await new Promise((r) => setTimeout(r, 500 * attempt));
+      continue;
+    }
+
+    break;
+  }
+
+  if (!response) {
+    throw lastError ?? new Error(`No response from ${url}`);
   }
 
   if (!response.ok) {
