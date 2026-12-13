@@ -13,6 +13,7 @@ import {
   getActiveTaskCount,
   listActiveTasks,
 } from "./registry.js";
+import { renderDashboardHtml } from "./ui.js";
 import type { DelegateResult } from "./types.js";
 
 function formatDelegateResult(res: DelegateResult): string {
@@ -493,6 +494,117 @@ export async function startHttpServer(
 ): Promise<http.Server> {
   const httpServer = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || host}`);
+
+    if ((url.pathname === "/" || url.pathname === "/index.html") && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(renderDashboardHtml());
+      return;
+    }
+
+    if (url.pathname === "/api/agents" && req.method === "GET") {
+      const cwd = url.searchParams.get("dir") || process.cwd();
+      const config = loadConfig(cwd);
+      const agents = Array.from(discoverAgents(config, cwd).values()).map((a) => ({
+        name: a.name,
+        description: a.description,
+        mode: a.mode,
+        model: a.model,
+        maxSteps: a.maxSteps,
+        tools: Object.entries(a.tools)
+          .filter(([, enabled]) => enabled)
+          .map(([name]) => name),
+        source: a.source,
+      }));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ defaultModel: config.defaultModel, agents }));
+      return;
+    }
+
+    if (url.pathname === "/api/models" && req.method === "GET") {
+      const config = loadConfig(process.cwd());
+      const results = await Promise.all(
+        Object.entries(config.providers).map(async ([name, cfg]) => ({
+          ...(await probeLocalModels(name, cfg.baseURL, cfg.apiKey)),
+          configuredModels: cfg.models ? Object.keys(cfg.models) : [],
+        })),
+      );
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(results));
+      return;
+    }
+
+    if (url.pathname === "/api/sessions" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(listSessions(30)));
+      return;
+    }
+
+    const sessionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)$/);
+    if (sessionMatch && req.method === "GET") {
+      const session = loadSession(decodeURIComponent(sessionMatch[1]));
+      if (!session) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Session not found" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(session));
+      return;
+    }
+
+    if (url.pathname === "/api/config" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(redactConfig(loadConfig(process.cwd()))));
+      return;
+    }
+
+    if (url.pathname === "/api/config" && req.method === "POST") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      try {
+        const patch = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const saved = saveConfigPatch(patch, "global", process.cwd());
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ savedTo: saved.path, config: redactConfig(saved.config) }));
+      } catch (err: unknown) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      }
+      return;
+    }
+
+    if (url.pathname === "/api/run" && req.method === "POST") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          agent?: string;
+          prompt?: string;
+          workingDir?: string;
+          model?: string;
+          maxSteps?: number;
+        };
+        if (!body.prompt) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "prompt is required" }));
+          return;
+        }
+        // Fire asynchronously so the Web UI can monitor and cancel it live
+        void runLocalSubagent({
+          agentName: body.agent || "general",
+          prompt: body.prompt,
+          workingDir: body.workingDir || process.cwd(),
+          modelOverride: body.model,
+          maxStepsOverride: body.maxSteps,
+        }).catch(() => {});
+        res.writeHead(202, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ accepted: true }));
+      } catch (err: unknown) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      }
+      return;
+    }
 
     if (url.pathname === "/health" && req.method === "GET") {
       const config = loadConfig(process.cwd());

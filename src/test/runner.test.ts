@@ -11,6 +11,7 @@ import { loadConfig, resolveModel, saveConfigPatch } from "../config.js";
 import { stripJsonComments } from "../opencode.js";
 import { cancelTask, listActiveTasks } from "../registry.js";
 import { loadSession } from "../sessions.js";
+import { startHttpServer } from "../server.js";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -592,5 +593,33 @@ test("supports live task monitoring, mid-flight cancellation, and incremental se
     server.close();
     fs.rmSync(workspace, { recursive: true, force: true });
     fs.rmSync(sessionsDir, { recursive: true, force: true });
+  }
+});
+
+test("serves Web UI dashboard and REST API endpoints over HTTP", async () => {
+  const srv = await startHttpServer("127.0.0.1", 0);
+  const addr = srv.address();
+  assert.ok(addr && typeof addr === "object");
+  const base = `http://127.0.0.1:${addr.port}`;
+  try {
+    const htmlRes = await fetch(`${base}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /agy-local-subagents/);
+    assert.match(html, /Live Tasks/);
+
+    const tasksRes = await fetch(`${base}/tasks`);
+    assert.equal(tasksRes.status, 200);
+    const tasksJson = (await tasksRes.json()) as { active: unknown[]; recent: unknown[] };
+    assert.ok(Array.isArray(tasksJson.active));
+
+    const cfgRes = await fetch(`${base}/api/config`);
+    assert.equal(cfgRes.status, 200);
+    const cfgJson = (await cfgRes.json()) as { providers: Record<string, { apiKey?: string }> };
+    for (const p of Object.values(cfgJson.providers)) {
+      if (p.apiKey) assert.equal(p.apiKey, "***redacted***");
+    }
+  } finally {
+    srv.close();
   }
 });
