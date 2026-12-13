@@ -9,4 +9,4 @@
 - Check `slots` (`active`, `limit`, `available`, `queued`) from `list_local_agents` or `list_active_tasks` to load-balance across available hardware slots (e.g., prefer `heteroclifford-worker` when DeepSeek slots are full).
 - When fanning out related parallel tasks with `delegate_parallel`, pass shared background in `sharedContext` to maximize GPU KV prefix cache hits.
 - For read-only research/reviews, prefer read-only agents (`reviewer`) so identical queries benefit from the transparent result cache.
-- If a local subagent appears stuck, use `list_active_tasks` to inspect its current step and `cancel_task` if needed.
+- Be patient with local thinking models (`heteroclifford`, `qwen38-27b`, `DeepSeek`): deep tasks legitimately take 5–45+ minutes. NEVER call `cancel_task` while a task is actively advancing (`healthy: true`); keep polling with `wait_for_task(timeoutSeconds: 120)` unless `doomLoopDetected` is true, `idleMs > 600000` (10+ min with zero progress), or the user explicitly asks to abort.

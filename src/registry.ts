@@ -12,6 +12,8 @@ export interface ActiveTaskSnapshot {
   startedAt: string;
   updatedAt: string;
   elapsedMs: number;
+  idleMs: number;
+  healthy: boolean;
   currentStep: number;
   maxSteps: number;
   lastAction: string;
@@ -27,6 +29,7 @@ export interface ActiveTaskSnapshot {
 interface InternalTaskRecord {
   snapshot: ActiveTaskSnapshot;
   startedAtMs: number;
+  lastProgressAtMs: number;
   controller: AbortController;
   waiters: Array<() => void>;
 }
@@ -49,9 +52,11 @@ export function registerTask(params: {
   maxSteps: number;
 }): AbortController {
   const controller = new AbortController();
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
   const record: InternalTaskRecord = {
-    startedAtMs: Date.now(),
+    startedAtMs: nowMs,
+    lastProgressAtMs: nowMs,
     controller,
     waiters: [],
     snapshot: {
@@ -64,6 +69,8 @@ export function registerTask(params: {
       startedAt: now,
       updatedAt: now,
       elapsedMs: 0,
+      idleMs: 0,
+      healthy: true,
       currentStep: 0,
       maxSteps: params.maxSteps,
       lastAction: "initializing",
@@ -109,8 +116,12 @@ export function updateTask(
   if (patch.doomLoopDetected !== undefined) {
     record.snapshot.doomLoopDetected = patch.doomLoopDetected;
   }
-  record.snapshot.updatedAt = new Date().toISOString();
-  record.snapshot.elapsedMs = Date.now() - record.startedAtMs;
+  const nowMs = Date.now();
+  record.lastProgressAtMs = nowMs;
+  record.snapshot.updatedAt = new Date(nowMs).toISOString();
+  record.snapshot.elapsedMs = nowMs - record.startedAtMs;
+  record.snapshot.idleMs = 0;
+  record.snapshot.healthy = !record.snapshot.doomLoopDetected;
 }
 
 export function finishTask(
@@ -201,9 +212,15 @@ export async function waitForTask(
   return { found: false, done: false };
 }
 
-export function cancelTask(sessionId: string): {
+const STALL_THRESHOLD_MS = 600_000; // 10 minutes without any step/tool progress
+
+export function cancelTask(
+  sessionId: string,
+  options?: { force?: boolean; minIdleMs?: number },
+): {
   found: boolean;
   cancelled: boolean;
+  refused?: boolean;
   message: string;
 } {
   const record = activeTasks.get(sessionId);
@@ -214,8 +231,29 @@ export function cancelTask(sessionId: string): {
       message: `No active task found with sessionId "${sessionId}".`,
     };
   }
+
+  const nowMs = Date.now();
+  const idleMs = nowMs - record.lastProgressAtMs;
+  const minIdleMs = options?.minIdleMs ?? STALL_THRESHOLD_MS;
+  const isHealthyRunning =
+    record.snapshot.status === "running" &&
+    !record.snapshot.doomLoopDetected &&
+    idleMs < minIdleMs;
+
+  if (!options?.force && isHealthyRunning) {
+    const idleSec = Math.round(idleMs / 1000);
+    const tps =
+      record.snapshot.lastTokensPerSec || record.snapshot.avgTokensPerSec || 0;
+    return {
+      found: true,
+      cancelled: false,
+      refused: true,
+      message: `Refused: task "${sessionId}" (${record.snapshot.agentName}) is healthy and actively making progress (step ${record.snapshot.currentStep}/${record.snapshot.maxSteps}, lastAction: ${record.snapshot.lastAction}, last progress ${idleSec}s ago${tps > 0 ? `, ${tps} tok/s` : ""}). Deep local thinking tasks legitimately take 5–45+ minutes. Do NOT cancel — call wait_for_task(sessionId="${sessionId}", timeoutSeconds=120) instead. Pass force=true only if the user explicitly asked to abort.`,
+    };
+  }
+
   record.snapshot.lastAction = "cancelling";
-  record.snapshot.updatedAt = new Date().toISOString();
+  record.snapshot.updatedAt = new Date(nowMs).toISOString();
   record.controller.abort(new Error(`Task "${sessionId}" cancelled by user`));
   return {
     found: true,
@@ -230,10 +268,15 @@ export function listActiveTasks(includeRecent = true): {
   aggregateTokensPerSec: number;
 } {
   const now = Date.now();
-  const active = Array.from(activeTasks.values()).map((r) => ({
-    ...r.snapshot,
-    elapsedMs: now - r.startedAtMs,
-  }));
+  const active = Array.from(activeTasks.values()).map((r) => {
+    const idleMs = now - r.lastProgressAtMs;
+    return {
+      ...r.snapshot,
+      elapsedMs: now - r.startedAtMs,
+      idleMs,
+      healthy: !r.snapshot.doomLoopDetected && idleMs < STALL_THRESHOLD_MS,
+    };
+  });
   const aggregateTokensPerSec = Number(
     active
       .filter((t) => t.status === "running")

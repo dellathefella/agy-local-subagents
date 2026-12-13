@@ -591,8 +591,13 @@ test("supports live task monitoring, mid-flight cancellation, and incremental se
     assert.ok(midSession);
     assert.equal(midSession.traces.length, 1);
 
-    // Cancel mid-flight
-    const cancelRes = cancelTask(active[0].sessionId);
+    // Non-forced cancel should be refused while the task is healthy and actively progressing
+    const refusedRes = cancelTask(active[0].sessionId);
+    assert.equal(refusedRes.refused, true);
+    assert.equal(refusedRes.cancelled, false);
+
+    // Forced cancel (human Web UI / explicit abort) cancels immediately
+    const cancelRes = cancelTask(active[0].sessionId, { force: true });
     assert.equal(cancelRes.cancelled, true);
 
     const result = await runPromise;

@@ -734,16 +734,21 @@ export function createMcpServer(): McpServer {
 
   server.tool(
     "cancel_task",
-    "Cancel an in-flight local subagent task by sessionId, aborting any pending LLM request or running bash command while preserving its partial session transcript on disk.",
+    "Cancel a genuinely stalled (idle > 10 min with zero progress) or doom-looping local subagent task by sessionId. Actively progressing healthy tasks are protected from impatient cancellation (deep local thinking runs can legitimately take 40+ minutes) unless force=true is explicitly passed (use force=true ONLY if the user asked to abort).",
     {
       sessionId: z
         .string()
         .describe("The sessionId of the active task to cancel (from list_active_tasks or GET /tasks)."),
+      force: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe("Override active-progress protection. Set true ONLY if the user explicitly requested cancellation."),
     },
-    async ({ sessionId }) => {
-      const result = cancelTask(sessionId);
+    async ({ sessionId, force }) => {
+      const result = cancelTask(sessionId, { force });
       return {
-        isError: !result.found,
+        isError: !result.found || Boolean(result.refused),
         content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
       };
     },
@@ -826,7 +831,12 @@ export function createMcpServer(): McpServer {
               sessionId: id,
               done: outcome.done,
               status: outcome.snapshot?.status ?? "running",
+              healthy: outcome.snapshot?.healthy ?? true,
               snapshot: outcome.snapshot,
+              hint:
+                outcome.snapshot?.healthy !== false
+                  ? "Task is healthy and actively making progress. Do NOT cancel — call wait_for_task again with timeoutSeconds=120."
+                  : "Task may be stalled or in a doom loop; inspect snapshot before deciding whether to cancel.",
             };
           }
           // Fallback: check on-disk session in case it finished earlier or before restart
@@ -1053,7 +1063,8 @@ export async function startHttpServer(
     const cancelMatch = url.pathname.match(/^\/tasks\/([^/]+)\/cancel$/);
     if (cancelMatch && req.method === "POST") {
       const sessionId = decodeURIComponent(cancelMatch[1]);
-      const result = cancelTask(sessionId);
+      // Human-initiated Web UI / CLI cancel always forces cancellation immediately
+      const result = cancelTask(sessionId, { force: true });
       res.writeHead(result.found ? 200 : 404, {
         "Content-Type": "application/json",
       });
