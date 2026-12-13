@@ -1011,3 +1011,124 @@ test("2-stage compaction prunes old tool outputs first and summarizes middle tur
     compacted.some((m) => (m.content ?? "").includes("Modified auth.ts:42")),
   );
 });
+
+test("handles concurrent POST /mcp requests and background delegate_task + wait_for_task cleanly", async () => {
+  const workspace = makeTempDir("agy-bg-ws-");
+  const mockLlm = http.createServer(async (req, res) => {
+    for await (const _ of req) {
+      // drain
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { role: "assistant", content: "Background task done!" },
+          },
+        ],
+        usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+  const llmAddr = mockLlm.address();
+  assert.ok(llmAddr && typeof llmAddr === "object");
+
+  const mcpSrv = await startHttpServer("127.0.0.1", 0);
+  const mcpAddr = mcpSrv.address();
+  assert.ok(mcpAddr && typeof mcpAddr === "object");
+  const mcpUrl = `http://127.0.0.1:${mcpAddr.port}/mcp`;
+
+  const prevDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = workspace;
+
+  const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
+    const res = await fetch(mcpUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    });
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    const dataLine = text
+      .split(/\r?\n/)
+      .find((l) => l.startsWith("data: "));
+    assert.ok(dataLine, `Expected SSE data line in: ${text}`);
+    const parsed = JSON.parse(dataLine.slice(6)) as {
+      result?: { content?: Array<{ text?: string }> };
+    };
+    return parsed.result?.content?.[0]?.text ?? "";
+  };
+
+  try {
+    fs.writeFileSync(
+      path.join(workspace, ".agy-local-agents.json"),
+      JSON.stringify({
+        defaultProvider: "mock",
+        defaultModel: "mock/bg-model",
+        providers: {
+          mock: {
+            baseURL: `http://127.0.0.1:${llmAddr.port}/v1`,
+            defaultModel: "bg-model",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    // 1) Fire 4 concurrent POST /mcp requests simultaneously
+    const concurrent = await Promise.all([
+      callMcp(1, "list_local_agents", { workingDir: workspace }),
+      callMcp(2, "list_local_agents", { workingDir: workspace }),
+      callMcp(3, "delegate_task", {
+        agent: "coder",
+        prompt: "Task A",
+        workingDir: workspace,
+        background: true,
+      }),
+      callMcp(4, "delegate_task", {
+        agent: "coder",
+        prompt: "Task B",
+        workingDir: workspace,
+        background: true,
+      }),
+    ]);
+
+    const startedA = JSON.parse(concurrent[2]) as { status: string; sessionId: string };
+    const startedB = JSON.parse(concurrent[3]) as { status: string; sessionId: string };
+    assert.equal(startedA.status, "started");
+    assert.equal(startedB.status, "started");
+
+    // 2) Wait for both background tasks via wait_for_task
+    const waitedRaw = await callMcp(5, "wait_for_task", {
+      sessionIds: [startedA.sessionId, startedB.sessionId],
+      timeoutSeconds: 10,
+    });
+    const waited = JSON.parse(waitedRaw) as Array<{
+      sessionId: string;
+      done: boolean;
+      formatted?: string;
+    }>;
+    assert.equal(waited.length, 2);
+    assert.equal(waited[0].done, true);
+    assert.equal(waited[1].done, true);
+    assert.match(waited[0].formatted ?? "", /Background task done!/);
+  } finally {
+    if (prevDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevDir;
+    mcpSrv.close();
+    mockLlm.close();
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});

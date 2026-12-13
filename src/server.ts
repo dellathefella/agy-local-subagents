@@ -8,6 +8,7 @@ import { discoverAgents } from "./agents.js";
 import { probeLocalModels } from "./llm.js";
 import { runLocalSubagent } from "./runner.js";
 import {
+  createSessionId,
   getHistoricalMetrics,
   listSessions,
   loadSession,
@@ -16,6 +17,7 @@ import {
   cancelTask,
   getActiveTaskCount,
   listActiveTasks,
+  waitForTask,
 } from "./registry.js";
 import { getModelSlotStats } from "./limiter.js";
 import { clearCache, getCacheStats } from "./cache.js";
@@ -219,6 +221,10 @@ export function createMcpServer(): McpServer {
         .boolean()
         .optional()
         .describe("Set true to bypass the transparent read-only result cache and force a fresh run."),
+      background: z
+        .boolean()
+        .optional()
+        .describe("Set true for broad/deep tasks (>12 steps) to launch asynchronously and return sessionId immediately; then poll with wait_for_task so MCP never hits the 3-minute client timeout."),
     },
     async ({
       agent,
@@ -234,8 +240,45 @@ export function createMcpServer(): McpServer {
       reasoningEffort,
       sharedContext,
       noCache,
+      background,
     }) => {
       try {
+        if (background) {
+          const preId = sessionId || createSessionId(agent);
+          void runLocalSubagent({
+            agentName: agent,
+            prompt,
+            workingDir: workingDir || process.cwd(),
+            modelOverride: model,
+            sessionId,
+            preallocatedSessionId: sessionId ? undefined : preId,
+            maxStepsOverride: maxSteps,
+            temperatureOverride: temperature,
+            topPOverride: topP,
+            maxTokensOverride: maxTokens,
+            contextLimitOverride: contextLimit,
+            reasoningEffortOverride: reasoningEffort,
+            sharedContext,
+            noCache,
+          }).catch(() => {});
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    status: "started",
+                    sessionId: preId,
+                    agent,
+                    hint: "Call wait_for_task with this sessionId (timeoutSeconds=90) to retrieve the completed result without hitting MCP timeouts.",
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          };
+        }
         const res = await runLocalSubagent({
           agentName: agent,
           prompt,
@@ -284,6 +327,12 @@ export function createMcpServer(): McpServer {
         .describe(
           "Optional shared context injected identically into every parallel worker's system prompt to maximize GPU KV prefix cache hits.",
         ),
+      background: z
+        .boolean()
+        .optional()
+        .describe(
+          "Set true to launch all parallel subtasks in the background and return their sessionIds immediately; then use wait_for_task to collect results without hitting MCP client timeouts.",
+        ),
       tasks: z
         .array(
           z.object({
@@ -306,7 +355,44 @@ export function createMcpServer(): McpServer {
         .max(64)
         .describe("List of independent subtasks to run concurrently."),
     },
-    async ({ workingDir, sharedContext, tasks }) => {
+    async ({ workingDir, sharedContext, background, tasks }) => {
+      if (background) {
+        const launched = tasks.map((t, idx) => {
+          const preId = createSessionId(t.agent);
+          void runLocalSubagent({
+            agentName: t.agent,
+            prompt: t.prompt,
+            workingDir: t.workingDir || workingDir || process.cwd(),
+            modelOverride: t.model,
+            preallocatedSessionId: preId,
+            maxStepsOverride: t.maxSteps,
+            sharedContext,
+            noCache: t.noCache,
+          }).catch(() => {});
+          return {
+            label: t.label || `Task ${idx + 1} (${t.agent})`,
+            agent: t.agent,
+            sessionId: preId,
+          };
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  status: "started",
+                  tasks: launched,
+                  hint: "Call wait_for_task with sessionIds to collect results cleanly under MCP client timeouts.",
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      }
+
       const settled = await Promise.allSettled(
         tasks.map((t) =>
           runLocalSubagent({
@@ -564,6 +650,92 @@ export function createMcpServer(): McpServer {
             ),
           },
         ],
+      };
+    },
+  );
+
+  server.tool(
+    "wait_for_task",
+    "Long-poll one or more background local subagent tasks (launched with background=true) for up to 120 seconds (default 90s, safely under MCP client timeouts). Returns completed outputs or live progress snapshots so you can poll again until done.",
+    {
+      sessionId: z
+        .string()
+        .optional()
+        .describe("Single sessionId to wait on."),
+      sessionIds: z
+        .array(z.string())
+        .optional()
+        .describe("Multiple sessionIds to wait on concurrently."),
+      timeoutSeconds: z
+        .number()
+        .int()
+        .min(1)
+        .max(120)
+        .optional()
+        .default(90)
+        .describe("Max seconds to wait before returning current progress (default: 90, max: 120)."),
+    },
+    async ({ sessionId, sessionIds, timeoutSeconds }) => {
+      const ids = [
+        ...(sessionId ? [sessionId] : []),
+        ...(sessionIds ?? []),
+      ];
+      if (ids.length === 0) {
+        return {
+          isError: true,
+          content: [
+            { type: "text", text: "Provide sessionId or sessionIds to wait on." },
+          ],
+        };
+      }
+      const timeoutMs = (timeoutSeconds ?? 90) * 1000;
+      const results = await Promise.all(
+        ids.map(async (id) => {
+          const outcome = await waitForTask(id, timeoutMs);
+          if (outcome.done && outcome.result) {
+            return {
+              sessionId: id,
+              done: true,
+              status: outcome.snapshot?.status ?? "completed",
+              formatted: formatDelegateResult(outcome.result),
+            };
+          }
+          if (outcome.found) {
+            return {
+              sessionId: id,
+              done: outcome.done,
+              status: outcome.snapshot?.status ?? "running",
+              snapshot: outcome.snapshot,
+            };
+          }
+          // Fallback: check on-disk session in case it finished earlier or before restart
+          const diskSession = loadSession(id);
+          if (diskSession) {
+            const lastAssistant = [...diskSession.messages]
+              .reverse()
+              .find((m) => m.role === "assistant" && m.content);
+            return {
+              sessionId: id,
+              done: true,
+              status: "completed",
+              output: lastAssistant?.content ?? "(session found on disk)",
+            };
+          }
+          return {
+            sessionId: id,
+            done: false,
+            status: "not_found",
+          };
+        }),
+      );
+
+      if (ids.length === 1 && results[0].done && "formatted" in results[0] && results[0].formatted) {
+        return {
+          content: [{ type: "text", text: results[0].formatted }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify(results, null, 2) }],
       };
     },
   );
@@ -831,6 +1003,11 @@ export async function startHttpServer(
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: "Not found. Use POST /mcp or GET /health." }));
   });
+
+  // Harden Node HTTP timeouts for concurrent & long-running MCP Streamable HTTP clients
+  httpServer.requestTimeout = 0;
+  httpServer.headersTimeout = 65_000;
+  httpServer.keepAliveTimeout = 65_000;
 
   await new Promise<void>((resolve) => {
     httpServer.listen(port, host, () => {

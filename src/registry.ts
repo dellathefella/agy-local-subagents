@@ -1,4 +1,4 @@
-import type { TokenUsage } from "./types.js";
+import type { DelegateResult, TokenUsage } from "./types.js";
 
 export type TaskStatus = "queued" | "running" | "completed" | "cancelled" | "failed";
 
@@ -28,11 +28,17 @@ interface InternalTaskRecord {
   snapshot: ActiveTaskSnapshot;
   startedAtMs: number;
   controller: AbortController;
+  waiters: Array<() => void>;
+}
+
+interface FinishedTaskRecord {
+  snapshot: ActiveTaskSnapshot;
+  result?: DelegateResult;
 }
 
 const MAX_RECENT_FINISHED = 30;
 const activeTasks = new Map<string, InternalTaskRecord>();
-const recentFinished: ActiveTaskSnapshot[] = [];
+const recentFinished: FinishedTaskRecord[] = [];
 
 export function registerTask(params: {
   sessionId: string;
@@ -47,6 +53,7 @@ export function registerTask(params: {
   const record: InternalTaskRecord = {
     startedAtMs: Date.now(),
     controller,
+    waiters: [],
     snapshot: {
       sessionId: params.sessionId,
       agentName: params.agentName,
@@ -110,6 +117,7 @@ export function finishTask(
   sessionId: string,
   status: Exclude<TaskStatus, "running" | "queued">,
   error?: string,
+  result?: DelegateResult,
 ): void {
   const record = activeTasks.get(sessionId);
   if (!record) return;
@@ -119,10 +127,78 @@ export function finishTask(
   if (error) record.snapshot.error = error;
   activeTasks.delete(sessionId);
 
-  recentFinished.unshift({ ...record.snapshot });
+  recentFinished.unshift({ snapshot: { ...record.snapshot }, result });
   if (recentFinished.length > MAX_RECENT_FINISHED) {
     recentFinished.length = MAX_RECENT_FINISHED;
   }
+
+  for (const wake of record.waiters) wake();
+  record.waiters.length = 0;
+}
+
+export async function waitForTask(
+  sessionId: string,
+  timeoutMs = 90_000,
+): Promise<{
+  found: boolean;
+  done: boolean;
+  snapshot?: ActiveTaskSnapshot;
+  result?: DelegateResult;
+}> {
+  const doneRec = recentFinished.find((r) => r.snapshot.sessionId === sessionId);
+  if (doneRec) {
+    return {
+      found: true,
+      done: true,
+      snapshot: doneRec.snapshot,
+      result: doneRec.result,
+    };
+  }
+
+  const activeRec = activeTasks.get(sessionId);
+  if (!activeRec) {
+    return { found: false, done: false };
+  }
+
+  const clampedMs = Math.min(120_000, Math.max(100, timeoutMs));
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      const idx = activeRec.waiters.indexOf(onDone);
+      if (idx >= 0) activeRec.waiters.splice(idx, 1);
+      resolve();
+    }, clampedMs);
+    const onDone = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    activeRec.waiters.push(onDone);
+  });
+
+  const finishedNow = recentFinished.find(
+    (r) => r.snapshot.sessionId === sessionId,
+  );
+  if (finishedNow) {
+    return {
+      found: true,
+      done: true,
+      snapshot: finishedNow.snapshot,
+      result: finishedNow.result,
+    };
+  }
+
+  const stillActive = activeTasks.get(sessionId);
+  if (stillActive) {
+    return {
+      found: true,
+      done: false,
+      snapshot: {
+        ...stillActive.snapshot,
+        elapsedMs: Date.now() - stillActive.startedAtMs,
+      },
+    };
+  }
+
+  return { found: false, done: false };
 }
 
 export function cancelTask(sessionId: string): {
@@ -166,7 +242,7 @@ export function listActiveTasks(includeRecent = true): {
   );
   return {
     active,
-    recent: includeRecent ? [...recentFinished] : [],
+    recent: includeRecent ? recentFinished.map((r) => ({ ...r.snapshot })) : [],
     aggregateTokensPerSec,
   };
 }

@@ -207,6 +207,7 @@ export interface DelegateOptions {
   workingDir: string;
   modelOverride?: string;
   sessionId?: string;
+  preallocatedSessionId?: string;
   maxStepsOverride?: number;
   temperatureOverride?: number;
   topPOverride?: number;

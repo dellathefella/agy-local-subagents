@@ -353,7 +353,7 @@ export async function runLocalSubagent(
 
     const now = new Date().toISOString();
     session = {
-      id: createSessionId(agent.name),
+      id: options.preallocatedSessionId || createSessionId(agent.name),
       agentName: agent.name,
       model: `${resolvedModel.providerName}/${resolvedModel.modelId}`,
       workingDir,
@@ -722,14 +722,11 @@ export async function runLocalSubagent(
         flushSession();
       }
     }
-
-    finishTask(session.id, cancelled ? "cancelled" : "completed");
   } catch (err: unknown) {
     flushSession();
     if (signal.aborted) {
       cancelled = true;
-      finishTask(session.id, "cancelled", "Cancelled by user");
-      return {
+      const cancelledResult: DelegateResult = {
         sessionId: session.id,
         agentName: agent.name,
         model: resolvedModel.modelId,
@@ -740,10 +737,13 @@ export async function runLocalSubagent(
         hitMaxSteps,
         doomLoopDetected,
         cancelled: true,
+        cached: false,
         toolCalls: runTraces,
         usage: runUsage,
         durationMs: Date.now() - startedAt,
       };
+      finishTask(session.id, "cancelled", "Cancelled by user", cancelledResult);
+      return cancelledResult;
     }
     finishTask(
       session.id,
@@ -771,6 +771,13 @@ export async function runLocalSubagent(
     usage: runUsage,
     durationMs: Date.now() - startedAt,
   };
+
+  finishTask(
+    session.id,
+    cancelled ? "cancelled" : "completed",
+    undefined,
+    finalResult,
+  );
 
   if (
     cacheEnabled &&
