@@ -352,6 +352,7 @@ export function renderDashboardHtml(): string {
           <span>Active Subagents (live, 2s poll)</span>
           <span class="muted mono" id="lastPollTime"></span>
         </h2>
+        <div id="slotsStrip" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"></div>
         <div id="activeTasksContainer" class="muted">No active subagents running.</div>
       </div>
 
@@ -511,7 +512,19 @@ export function renderDashboardHtml(): string {
           <label>Compaction Buffer Tokens
             <input id="cfgCompactionBuffer" type="number" step="1024" min="1024" />
           </label>
+          <label>Default Max Sessions / Model
+            <input id="cfgDefaultPerModel" type="number" min="0" placeholder="unlimited" />
+          </label>
+          <label>Concurrency Queue Policy
+            <select id="cfgQueuePolicy">
+              <option value="queue">queue (FIFO wait)</option>
+              <option value="reject">reject (fail fast)</option>
+            </select>
+          </label>
         </div>
+        <label style="margin-top:12px;">Per-Model Max Concurrent Sessions (JSON map of model or wildcard -> max sessions)
+          <textarea id="cfgPerModelJson" style="font-family:var(--mono);min-height:90px;"></textarea>
+        </label>
       </div>
 
       <div class="card">
@@ -567,11 +580,13 @@ export function renderDashboardHtml(): string {
         const pct = Math.min(100, Math.round((t.currentStep / Math.max(1, t.maxSteps)) * 100));
         const statusBadge = t.status === "running"
           ? '<span class="pill blue">running</span>'
-          : t.status === "completed"
-            ? '<span class="pill green">completed</span>'
-            : t.status === "cancelled"
-              ? '<span class="pill amber">cancelled</span>'
-              : '<span class="pill red">failed</span>';
+          : t.status === "queued"
+            ? '<span class="pill amber">queued</span>'
+            : t.status === "completed"
+              ? '<span class="pill green">completed</span>'
+              : t.status === "cancelled"
+                ? '<span class="pill amber">cancelled</span>'
+                : '<span class="pill red">failed</span>';
         const doom = t.doomLoopDetected ? ' <span class="pill red">doom-loop</span>' : "";
         const actionBtn = isActive
           ? '<button class="danger" onclick="cancelTaskById(\\'' + esc(t.sessionId) + '\\')">Cancel</button>'
@@ -594,6 +609,12 @@ export function renderDashboardHtml(): string {
       try {
         const r = await fetch("/tasks");
         const d = await r.json();
+        const slots = d.slots || [];
+        document.getElementById("slotsStrip").innerHTML = slots.map((s) =>
+          '<span class="pill ' + (s.active >= s.limit ? "amber" : "blue") + '">' +
+            esc(s.key) + ": " + s.active + "/" + s.limit + (s.queued ? " (+" + s.queued + " queued)" : "") +
+          '</span>'
+        ).join("");
         document.getElementById("activeTasksContainer").innerHTML = renderTasksTable(d.active || [], true);
         document.getElementById("recentTasksContainer").innerHTML = renderTasksTable(d.recent || [], false);
         document.getElementById("activeCountPill").textContent = (d.active?.length || 0) + " active";
@@ -802,6 +823,9 @@ export function renderDashboardHtml(): string {
       document.getElementById("cfgCompactionAuto").value = String(c.compaction?.auto !== false);
       document.getElementById("cfgCompactionKeep").value = c.compaction?.keep?.tokens ?? 25000;
       document.getElementById("cfgCompactionBuffer").value = c.compaction?.buffer ?? 30000;
+      document.getElementById("cfgDefaultPerModel").value = c.concurrency?.defaultPerModel ?? "";
+      document.getElementById("cfgQueuePolicy").value = c.concurrency?.queuePolicy || "queue";
+      document.getElementById("cfgPerModelJson").value = JSON.stringify(c.concurrency?.perModel || {}, null, 2);
       document.getElementById("rawConfigPre").textContent = JSON.stringify(c, null, 2);
     }
 
@@ -810,6 +834,13 @@ export function renderDashboardHtml(): string {
         const v = document.getElementById(id).value.trim();
         return v === "" ? undefined : Number(v);
       };
+      let perModel;
+      try {
+        const raw = document.getElementById("cfgPerModelJson").value.trim();
+        perModel = raw ? JSON.parse(raw) : {};
+      } catch {
+        return toast("Invalid JSON in Per-Model Max Concurrent Sessions");
+      }
       const patch = {
         defaultModel: document.getElementById("cfgDefaultModel").value.trim() || undefined,
         maxTemperature: num("cfgMaxTemp"),
@@ -823,6 +854,11 @@ export function renderDashboardHtml(): string {
           auto: document.getElementById("cfgCompactionAuto").value === "true",
           keep: { tokens: num("cfgCompactionKeep") || 25000 },
           buffer: num("cfgCompactionBuffer") || 30000,
+        },
+        concurrency: {
+          defaultPerModel: num("cfgDefaultPerModel"),
+          queuePolicy: document.getElementById("cfgQueuePolicy").value,
+          perModel,
         },
       };
       const r = await fetch("/api/config", {

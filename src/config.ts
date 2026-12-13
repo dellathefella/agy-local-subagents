@@ -61,6 +61,11 @@ export function getDefaultConfig(): LocalSubagentsConfig {
       keep: { tokens: 25_000 },
       buffer: 30_000,
     },
+    concurrency: {
+      queuePolicy: "queue",
+      perModel: {},
+      perProvider: {},
+    },
     providers: structuredClone(DEFAULT_PROVIDERS),
     agents: {},
     loadedOpenCodeConfigs: [],
@@ -125,6 +130,22 @@ function mergeConfig(
           override.compaction?.keep?.tokens ?? base.compaction.keep.tokens,
       },
       buffer: override.compaction?.buffer ?? base.compaction.buffer,
+    },
+    concurrency: {
+      defaultPerModel:
+        override.concurrency?.defaultPerModel ?? base.concurrency?.defaultPerModel,
+      queuePolicy:
+        override.concurrency?.queuePolicy ??
+        base.concurrency?.queuePolicy ??
+        "queue",
+      perModel: {
+        ...(base.concurrency?.perModel ?? {}),
+        ...(override.concurrency?.perModel ?? {}),
+      },
+      perProvider: {
+        ...(base.concurrency?.perProvider ?? {}),
+        ...(override.concurrency?.perProvider ?? {}),
+      },
     },
     providers: mergeProviders(base.providers, override.providers),
     agents: {
@@ -215,6 +236,27 @@ export function saveConfigPatch(
             },
             buffer:
               patch.compaction?.buffer ?? existing.compaction?.buffer ?? 30_000,
+          },
+        }
+      : {}),
+    ...(existing.concurrency || patch.concurrency
+      ? {
+          concurrency: {
+            defaultPerModel:
+              patch.concurrency?.defaultPerModel ??
+              existing.concurrency?.defaultPerModel,
+            queuePolicy:
+              patch.concurrency?.queuePolicy ??
+              existing.concurrency?.queuePolicy ??
+              "queue",
+            perModel:
+              patch.concurrency?.perModel !== undefined
+                ? patch.concurrency.perModel
+                : (existing.concurrency?.perModel ?? {}),
+            perProvider:
+              patch.concurrency?.perProvider !== undefined
+                ? patch.concurrency.perProvider
+                : (existing.concurrency?.perProvider ?? {}),
           },
         }
       : {}),

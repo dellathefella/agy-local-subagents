@@ -5,6 +5,7 @@ import { executeWorkspaceTool, getEnabledToolSchemas } from "./tools.js";
 import { callLocalChatCompletion } from "./llm.js";
 import { createSessionId, loadSession, saveSession } from "./sessions.js";
 import { finishTask, registerTask, updateTask } from "./registry.js";
+import { acquireModelSlot } from "./limiter.js";
 import type {
   ChatMessage,
   DelegateOptions,
@@ -227,7 +228,24 @@ export async function runLocalSubagent(
     saveSession(session, sessionsDir);
   };
 
+  let releaseSlot: (() => void) | undefined;
   try {
+    releaseSlot = await acquireModelSlot({
+      sessionId: session.id,
+      providerName: resolvedModel.providerName,
+      modelKey: resolvedModel.modelKey,
+      modelId: resolvedModel.modelId,
+      concurrency: config.concurrency,
+      signal,
+      onQueued: (pos, limit, bucketKey) => {
+        updateTask(session.id, {
+          status: "queued",
+          lastAction: `queued #${pos} (${bucketKey} ${limit}/${limit} slots full)`,
+        });
+      },
+    });
+    updateTask(session.id, { status: "running", lastAction: "slot acquired" });
+
     for (let step = 1; step <= maxSteps; step++) {
       if (signal.aborted) {
         cancelled = true;
@@ -458,6 +476,8 @@ export async function runLocalSubagent(
       err instanceof Error ? err.message : String(err),
     );
     throw err;
+  } finally {
+    releaseSlot?.();
   }
 
   return {

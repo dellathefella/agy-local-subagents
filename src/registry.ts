@@ -1,6 +1,6 @@
 import type { TokenUsage } from "./types.js";
 
-export type TaskStatus = "running" | "completed" | "cancelled" | "failed";
+export type TaskStatus = "queued" | "running" | "completed" | "cancelled" | "failed";
 
 export interface ActiveTaskSnapshot {
   sessionId: string;
@@ -71,12 +71,13 @@ export function updateTask(
   patch: Partial<
     Pick<
       ActiveTaskSnapshot,
-      "currentStep" | "lastAction" | "toolCallCount" | "usage" | "doomLoopDetected"
+      "status" | "currentStep" | "lastAction" | "toolCallCount" | "usage" | "doomLoopDetected"
     >
   >,
 ): void {
   const record = activeTasks.get(sessionId);
   if (!record) return;
+  if (patch.status !== undefined) record.snapshot.status = patch.status;
   if (patch.currentStep !== undefined) record.snapshot.currentStep = patch.currentStep;
   if (patch.lastAction !== undefined) record.snapshot.lastAction = patch.lastAction;
   if (patch.toolCallCount !== undefined) record.snapshot.toolCallCount = patch.toolCallCount;
@@ -90,7 +91,7 @@ export function updateTask(
 
 export function finishTask(
   sessionId: string,
-  status: Exclude<TaskStatus, "running">,
+  status: Exclude<TaskStatus, "running" | "queued">,
   error?: string,
 ): void {
   const record = activeTasks.get(sessionId);

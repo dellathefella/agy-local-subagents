@@ -11,6 +11,7 @@ import { loadConfig, resolveModel, saveConfigPatch } from "../config.js";
 import { stripJsonComments } from "../opencode.js";
 import { cancelTask, listActiveTasks } from "../registry.js";
 import { getHistoricalMetrics, loadSession, saveSession } from "../sessions.js";
+import { acquireModelSlot, getModelSlotStats } from "../limiter.js";
 import { startHttpServer } from "../server.js";
 
 function makeTempDir(prefix: string): string {
@@ -677,4 +678,79 @@ test("aggregates historical token usage and KV cache hit ratio across sessions",
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("enforces per-model concurrency caps with FIFO queueing and reject mode", async () => {
+  const concurrency = {
+    perModel: {
+      "*DeepSeek*": 2,
+      "heteroclifford-o1/heteroclifford-27b-o1": 16,
+    },
+    queuePolicy: "queue" as const,
+  };
+
+  const rel1 = await acquireModelSlot({
+    sessionId: "ds-1",
+    providerName: "mlx",
+    modelKey: "ddalcu/DeepSeek-V4.1",
+    modelId: "ddalcu/DeepSeek-V4.1",
+    concurrency,
+  });
+  const rel2 = await acquireModelSlot({
+    sessionId: "ds-2",
+    providerName: "mlx",
+    modelKey: "ddalcu/DeepSeek-V4.1",
+    modelId: "ddalcu/DeepSeek-V4.1",
+    concurrency,
+  });
+
+  let queuedPos = 0;
+  let thirdAcquired = false;
+  const thirdPromise = acquireModelSlot({
+    sessionId: "ds-3",
+    providerName: "mlx",
+    modelKey: "ddalcu/DeepSeek-V4.1",
+    modelId: "ddalcu/DeepSeek-V4.1",
+    concurrency,
+    onQueued: (pos) => {
+      queuedPos = pos;
+    },
+  }).then((rel) => {
+    thirdAcquired = true;
+    return rel;
+  });
+
+  // Allow microtask to register waiter
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(queuedPos, 1);
+  assert.equal(thirdAcquired, false);
+
+  const stats = getModelSlotStats();
+  const dsSlot = stats.find((s) => s.key === "mlx/ddalcu/DeepSeek-V4.1");
+  assert.ok(dsSlot);
+  assert.equal(dsSlot.active, 2);
+  assert.equal(dsSlot.limit, 2);
+  assert.equal(dsSlot.queued, 1);
+
+  // Reject policy should fail immediately when full
+  await assert.rejects(
+    () =>
+      acquireModelSlot({
+        sessionId: "ds-reject",
+        providerName: "mlx",
+        modelKey: "ddalcu/DeepSeek-V4.1",
+        modelId: "ddalcu/DeepSeek-V4.1",
+        concurrency: { ...concurrency, queuePolicy: "reject" },
+      }),
+    /Concurrency limit reached/,
+  );
+
+  // Release one slot -> third queued waiter acquires immediately
+  rel1();
+  const rel3 = await thirdPromise;
+  assert.equal(thirdAcquired, true);
+
+  rel2();
+  rel3();
+  assert.equal(getModelSlotStats().length, 0);
 });

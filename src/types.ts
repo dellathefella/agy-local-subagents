@@ -25,6 +25,13 @@ export interface CompactionConfig {
   buffer: number;
 }
 
+export interface ConcurrencyConfig {
+  defaultPerModel?: number;
+  perModel?: Record<string, number>;
+  perProvider?: Record<string, number>;
+  queuePolicy?: "queue" | "reject";
+}
+
 export interface ModelConfig {
   modelID?: string;
   name?: string;
@@ -67,6 +74,7 @@ export interface LocalSubagentsConfig {
   defaultMaxOutputTokens?: number;
   defaultReasoningEffort?: string;
   compaction: CompactionConfig;
+  concurrency?: ConcurrencyConfig;
   providers: Record<string, ProviderConfig>;
   agents?: Record<
     string,

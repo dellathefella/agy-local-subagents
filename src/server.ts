@@ -17,6 +17,7 @@ import {
   getActiveTaskCount,
   listActiveTasks,
 } from "./registry.js";
+import { getModelSlotStats } from "./limiter.js";
 import { renderDashboardHtml } from "./ui.js";
 import type { DelegateResult } from "./types.js";
 
@@ -391,6 +392,17 @@ export function createMcpServer(): McpServer {
           buffer: z.number().int().min(1024).optional(),
         })
         .optional(),
+      concurrency: z
+        .object({
+          defaultPerModel: z.number().int().min(0).optional(),
+          queuePolicy: z.enum(["queue", "reject"]).optional(),
+          perModel: z.record(z.number().int().min(1)).optional(),
+          perProvider: z.record(z.number().int().min(1)).optional(),
+        })
+        .optional()
+        .describe(
+          "Per-model and per-provider concurrent session caps (e.g. perModel: { 'mlx/ddalcu/DeepSeek-...': 6, 'heteroclifford-o1/heteroclifford-27b-o1': 16 }).",
+        ),
     },
     async (args) => {
       const patch: Record<string, unknown> = {};
@@ -424,6 +436,9 @@ export function createMcpServer(): McpServer {
             ? { buffer: args.compaction.buffer }
             : {}),
         };
+      }
+      if (args.concurrency) {
+        patch.concurrency = args.concurrency;
       }
 
       const saved = saveConfigPatch(
@@ -464,7 +479,14 @@ export function createMcpServer(): McpServer {
         content: [
           {
             type: "text",
-            text: JSON.stringify(listActiveTasks(includeRecent), null, 2),
+            text: JSON.stringify(
+              {
+                ...listActiveTasks(includeRecent),
+                slots: getModelSlotStats(),
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
@@ -668,7 +690,16 @@ export async function startHttpServer(
     if (url.pathname === "/tasks" && req.method === "GET") {
       const includeRecent = url.searchParams.get("recent") !== "false";
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(listActiveTasks(includeRecent), null, 2));
+      res.end(
+        JSON.stringify(
+          {
+            ...listActiveTasks(includeRecent),
+            slots: getModelSlotStats(),
+          },
+          null,
+          2,
+        ),
+      );
       return;
     }
 
