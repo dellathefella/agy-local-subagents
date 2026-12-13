@@ -653,6 +653,7 @@ export async function runLocalSubagent(
             toolArgs,
             workingDir,
             signal,
+            config.webSearch,
           );
         }
 
@@ -779,10 +780,14 @@ export async function runLocalSubagent(
     finalResult,
   );
 
+  const usedWebTools = runTraces.some(
+    (t) => t.tool === "websearch" || t.tool === "webfetch",
+  );
   if (
     cacheEnabled &&
     cacheKey &&
     workspaceFingerprint &&
+    !usedWebTools &&
     !cancelled &&
     !hitMaxSteps &&
     !doomLoopDetected

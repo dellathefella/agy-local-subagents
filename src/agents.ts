@@ -49,7 +49,7 @@ export function getBuiltinAgents(
       model: config.defaultModel,
       temperature: 0.1,
       maxSteps: config.defaultMaxSteps,
-      tools: makeToolMap(["read", "grep", "glob", "list"], false),
+      tools: makeToolMap(["read", "grep", "glob", "list", "websearch", "webfetch"], false),
       systemPrompt: [
         "You are a fast, precise read-only codebase exploration subagent.",
         "Use `glob`, `grep`, `list`, and `read` to inspect the repository and answer the user's question thoroughly.",
@@ -82,7 +82,7 @@ export function getBuiltinAgents(
       model: config.defaultModel,
       temperature: 0.1,
       maxSteps: config.defaultMaxSteps,
-      tools: makeToolMap(["read", "grep", "glob", "list"], false),
+      tools: makeToolMap(["read", "grep", "glob", "list", "websearch", "webfetch"], false),
       systemPrompt: [
         "You are a rigorous local code review subagent.",
         "Inspect the target files thoroughly for correctness, edge cases, security issues, and maintainability.",

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
-import type { ToolName } from "./types.js";
+import type { ToolName, WebSearchConfig } from "./types.js";
 
 const execAsync = promisify(exec);
 
@@ -140,6 +140,44 @@ export const TOOL_SCHEMAS: Record<ToolName, OpenAIToolSchema> = {
       },
     },
   },
+  websearch: {
+    type: "function",
+    function: {
+      name: "websearch",
+      description:
+        "Search the web for documentation, CVEs, package releases, or current information. Returns titles, URLs, and snippets.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Search query string." },
+          maxResults: {
+            type: "number",
+            description: "Maximum number of results to return (default: 5, max: 10).",
+          },
+        },
+        required: ["query"],
+      },
+    },
+  },
+  webfetch: {
+    type: "function",
+    function: {
+      name: "webfetch",
+      description:
+        "Fetch a public HTTP/HTTPS URL and extract clean readable text (HTML stripped). Useful for reading docs, release notes, or web pages found via websearch.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Full http:// or https:// URL to fetch." },
+          maxChars: {
+            type: "number",
+            description: "Maximum characters to return (default: 12000, max: 24000).",
+          },
+        },
+        required: ["url"],
+      },
+    },
+  },
 };
 
 export function getEnabledToolSchemas(
@@ -220,11 +258,83 @@ function truncate(text: string): string {
   return `${text.slice(0, MAX_OUTPUT_CHARS)}\n...[truncated ${text.length - MAX_OUTPUT_CHARS} chars]`;
 }
 
+export function htmlToReadableText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr)\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n\n")
+    .trim();
+}
+
+export function parseDuckDuckGoHtml(
+  html: string,
+  maxResults: number,
+): Array<{ title: string; url: string; snippet: string }> {
+  const results: Array<{ title: string; url: string; snippet: string }> = [];
+  const linkRegex =
+    /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  const snippetRegex =
+    /<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>|<div[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
+
+  const links: Array<{ url: string; title: string }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = linkRegex.exec(html)) !== null && links.length < maxResults) {
+    let href = m[1].replace(/&amp;/g, "&");
+    // Unwrap DuckDuckGo redirect URL (?uddg=...)
+    const uddg = href.match(/[?&]uddg=([^&]+)/);
+    if (uddg) {
+      try {
+        href = decodeURIComponent(uddg[1]);
+      } catch {
+        // keep raw href
+      }
+    }
+    links.push({ url: href, title: htmlToReadableText(m[2]) });
+  }
+
+  const snippets: string[] = [];
+  while ((m = snippetRegex.exec(html)) !== null && snippets.length < maxResults) {
+    snippets.push(htmlToReadableText(m[1] || m[2] || ""));
+  }
+
+  for (let i = 0; i < links.length; i++) {
+    results.push({
+      title: links[i].title,
+      url: links[i].url,
+      snippet: snippets[i] || "",
+    });
+  }
+  return results;
+}
+
+function isBlockedWebHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h === "localhost" ||
+    h === "127.0.0.1" ||
+    h === "::1" ||
+    h === "0.0.0.0" ||
+    h === "169.254.169.254" ||
+    h.endsWith(".local")
+  );
+}
+
 export async function executeWorkspaceTool(
   toolName: ToolName,
   args: Record<string, unknown>,
   workingDir: string,
   signal?: AbortSignal,
+  webSearchConfig?: WebSearchConfig,
 ): Promise<{ output: string; isError: boolean }> {
   try {
     switch (toolName) {
@@ -401,6 +511,158 @@ export async function executeWorkspaceTool(
             .filter(Boolean)
             .join("\n");
           return { output: truncate(combined), isError: true };
+        }
+      }
+
+      case "websearch": {
+        const query = String(args.query ?? "").trim();
+        if (!query) return { output: "Error: query is required", isError: true };
+        const maxResults = Math.min(10, Math.max(1, Number(args.maxResults ?? 5)));
+        const provider = webSearchConfig?.provider ?? "duckduckgo";
+        const timeoutCtrl = new AbortController();
+        const timer = setTimeout(() => timeoutCtrl.abort(), 15_000);
+        const combined = signal
+          ? AbortSignal.any([timeoutCtrl.signal, signal])
+          : timeoutCtrl.signal;
+
+        try {
+          if (provider === "searxng" && webSearchConfig?.baseURL) {
+            const url = `${webSearchConfig.baseURL.replace(/\/+$/, "")}/search?q=${encodeURIComponent(query)}&format=json`;
+            const res = await fetch(url, { signal: combined });
+            if (!res.ok) return { output: `SearXNG search failed: HTTP ${res.status}`, isError: true };
+            const json = (await res.json()) as {
+              results?: Array<{ title?: string; url?: string; content?: string }>;
+            };
+            const hits = (json.results ?? []).slice(0, maxResults);
+            if (!hits.length) return { output: "(no web search results)", isError: false };
+            const formatted = hits
+              .map((h, i) => `${i + 1}. **${h.title || "(untitled)"}**\n   URL: ${h.url || ""}\n   ${(h.content || "").slice(0, 300)}`)
+              .join("\n\n");
+            return { output: truncate(formatted), isError: false };
+          }
+
+          if (provider === "brave" && webSearchConfig?.apiKey) {
+            const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${maxResults}`;
+            const res = await fetch(url, {
+              headers: {
+                Accept: "application/json",
+                "X-Subscription-Token": webSearchConfig.apiKey,
+              },
+              signal: combined,
+            });
+            if (!res.ok) return { output: `Brave search failed: HTTP ${res.status}`, isError: true };
+            const json = (await res.json()) as {
+              web?: { results?: Array<{ title?: string; url?: string; description?: string }> };
+            };
+            const hits = (json.web?.results ?? []).slice(0, maxResults);
+            if (!hits.length) return { output: "(no web search results)", isError: false };
+            const formatted = hits
+              .map((h, i) => `${i + 1}. **${h.title || "(untitled)"}**\n   URL: ${h.url || ""}\n   ${(h.description || "").slice(0, 300)}`)
+              .join("\n\n");
+            return { output: truncate(formatted), isError: false };
+          }
+
+          if (provider === "tavily" && webSearchConfig?.apiKey) {
+            const res = await fetch("https://api.tavily.com/search", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                api_key: webSearchConfig.apiKey,
+                query,
+                max_results: maxResults,
+              }),
+              signal: combined,
+            });
+            if (!res.ok) return { output: `Tavily search failed: HTTP ${res.status}`, isError: true };
+            const json = (await res.json()) as {
+              results?: Array<{ title?: string; url?: string; content?: string }>;
+            };
+            const hits = (json.results ?? []).slice(0, maxResults);
+            if (!hits.length) return { output: "(no web search results)", isError: false };
+            const formatted = hits
+              .map((h, i) => `${i + 1}. **${h.title || "(untitled)"}**\n   URL: ${h.url || ""}\n   ${(h.content || "").slice(0, 300)}`)
+              .join("\n\n");
+            return { output: truncate(formatted), isError: false };
+          }
+
+          // Default zero-API-key DuckDuckGo HTML search
+          const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+          const res = await fetch(ddgUrl, {
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+              Accept: "text/html",
+            },
+            signal: combined,
+          });
+          if (!res.ok) {
+            return { output: `DuckDuckGo search failed: HTTP ${res.status}`, isError: true };
+          }
+          const html = await res.text();
+          const hits = parseDuckDuckGoHtml(html, maxResults);
+          if (!hits.length) {
+            return { output: "(no web search results)", isError: false };
+          }
+          const formatted = hits
+            .map(
+              (h, i) =>
+                `${i + 1}. **${h.title}**\n   URL: ${h.url}\n   ${h.snippet}`,
+            )
+            .join("\n\n");
+          return { output: truncate(formatted), isError: false };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      case "webfetch": {
+        const rawUrl = String(args.url ?? "").trim();
+        if (!rawUrl) return { output: "Error: url is required", isError: true };
+        let parsed: URL;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          return { output: `Error: invalid URL "${rawUrl}"`, isError: true };
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return { output: "Error: only http:// and https:// URLs are supported", isError: true };
+        }
+        if (isBlockedWebHost(parsed.hostname)) {
+          return { output: `Access denied: blocked host "${parsed.hostname}"`, isError: true };
+        }
+        const maxChars = Math.min(MAX_OUTPUT_CHARS, Math.max(500, Number(args.maxChars ?? 12_000)));
+        const timeoutCtrl = new AbortController();
+        const timer = setTimeout(() => timeoutCtrl.abort(), 15_000);
+        const combined = signal
+          ? AbortSignal.any([timeoutCtrl.signal, signal])
+          : timeoutCtrl.signal;
+
+        try {
+          const res = await fetch(parsed.toString(), {
+            headers: {
+              "User-Agent": "agy-local-subagents/0.3 (+https://github.com/dellathefella/agy-local-subagents)",
+              Accept: "text/html, text/plain, application/json, application/xml;q=0.9, */*;q=0.5",
+            },
+            signal: combined,
+          });
+          if (!res.ok) {
+            return { output: `Failed to fetch ${rawUrl}: HTTP ${res.status}`, isError: true };
+          }
+          const contentType = res.headers.get("content-type") || "";
+          const rawText = await res.text();
+          const cleaned = contentType.includes("html")
+            ? htmlToReadableText(rawText)
+            : rawText.trim();
+          const body =
+            cleaned.length > maxChars
+              ? `${cleaned.slice(0, maxChars)}\n...[truncated ${cleaned.length - maxChars} chars]`
+              : cleaned;
+          return {
+            output: `URL: ${parsed.toString()} (${contentType || "unknown"})\n\n${body}`,
+            isError: false,
+          };
+        } finally {
+          clearTimeout(timer);
         }
       }
     }

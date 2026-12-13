@@ -159,6 +159,7 @@ function mergeConfig(
       enabled: override.cache?.enabled ?? base.cache?.enabled ?? true,
       ttlMs: override.cache?.ttlMs ?? base.cache?.ttlMs ?? 30 * 60 * 1000,
     },
+    webSearch: override.webSearch ?? base.webSearch,
     providers: mergeProviders(base.providers, override.providers),
     agents: {
       ...(base.agents ?? {}),
@@ -295,6 +296,9 @@ export function redactConfig(
     if (provider.apiKey) {
       provider.apiKey = "***redacted***";
     }
+  }
+  if (copy.webSearch?.apiKey) {
+    copy.webSearch.apiKey = "***redacted***";
   }
   return copy;
 }

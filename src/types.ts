@@ -5,7 +5,9 @@ export type ToolName =
   | "glob"
   | "grep"
   | "list"
-  | "bash";
+  | "bash"
+  | "websearch"
+  | "webfetch";
 
 export const ALL_TOOLS: ToolName[] = [
   "read",
@@ -15,6 +17,8 @@ export const ALL_TOOLS: ToolName[] = [
   "grep",
   "list",
   "bash",
+  "websearch",
+  "webfetch",
 ];
 
 export interface CompactionConfig {
@@ -35,6 +39,12 @@ export interface ConcurrencyConfig {
 export interface CacheConfig {
   enabled: boolean;
   ttlMs: number;
+}
+
+export interface WebSearchConfig {
+  provider?: "duckduckgo" | "searxng" | "brave" | "tavily";
+  baseURL?: string;
+  apiKey?: string;
 }
 
 export interface ModelConfig {
@@ -83,6 +93,7 @@ export interface LocalSubagentsConfig {
   compaction: CompactionConfig;
   concurrency?: ConcurrencyConfig;
   cache?: CacheConfig;
+  webSearch?: WebSearchConfig;
   providers: Record<string, ProviderConfig>;
   agents?: Record<
     string,

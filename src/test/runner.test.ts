@@ -10,7 +10,11 @@ import {
   pruneOldToolOutputs,
   runLocalSubagent,
 } from "../runner.js";
-import { executeWorkspaceTool } from "../tools.js";
+import {
+  executeWorkspaceTool,
+  htmlToReadableText,
+  parseDuckDuckGoHtml,
+} from "../tools.js";
 import { discoverAgents } from "../agents.js";
 import { loadConfig, resolveModel, saveConfigPatch } from "../config.js";
 import { stripJsonComments } from "../opencode.js";
@@ -1256,4 +1260,36 @@ test("edit tool matches LF oldString against CRLF files and preserves CRLF line 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("websearch HTML parser, htmlToReadableText, and webfetch SSRF protection work cleanly", async () => {
+  const sampleHtml = `
+    <html><head><style>body{color:red}</style><script>alert(1)</script></head>
+    <body><h1>Hello &amp; World</h1><p>Line &lt;one&gt;</p></body></html>
+  `;
+  const text = htmlToReadableText(sampleHtml);
+  assert.match(text, /Hello & World/);
+  assert.match(text, /Line <one>/);
+  assert.doesNotMatch(text, /alert\(1\)/);
+
+  const ddgHtml = `
+    <div class="result">
+      <a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs">Example Docs</a>
+      <a class="result__snippet">Official &amp; fast documentation.</a>
+    </div>
+  `;
+  const hits = parseDuckDuckGoHtml(ddgHtml, 5);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].title, "Example Docs");
+  assert.equal(hits[0].url, "https://example.com/docs");
+  assert.equal(hits[0].snippet, "Official & fast documentation.");
+
+  // SSRF protection must block localhost / metadata endpoints
+  const blocked = await executeWorkspaceTool(
+    "webfetch",
+    { url: "http://127.0.0.1:3845/health" },
+    process.cwd(),
+  );
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.output, /Access denied/);
 });
