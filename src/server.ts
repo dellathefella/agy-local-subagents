@@ -166,7 +166,7 @@ export function createMcpServer(): McpServer {
         .string()
         .optional()
         .describe(
-          "Optional OpenCode-style model override, e.g. 'heteroclifford-o1/heteroclifford-27b-o1-fast' or 'mlx/ddalcu/Qwen3.6-35B-A3B-MLX-Serve-4bit'.",
+          "Optional OpenCode-style model override, e.g. 'heteroclifford-o1/heteroclifford-27b-o1-fast' or 'mlx/mlx-community/gemma-4-26b-a4b-it-8bit'.",
         ),
       sessionId: z
         .string()
