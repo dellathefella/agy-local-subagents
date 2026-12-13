@@ -1,0 +1,238 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { runLocalSubagent } from "../runner.js";
+import { executeWorkspaceTool } from "../tools.js";
+import { discoverAgents } from "../agents.js";
+import { loadConfig } from "../config.js";
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test("workspace tools enforce sandbox boundaries and perform read/edit/grep", async () => {
+  const dir = makeTempDir("agy-local-tools-");
+  try {
+    const writeRes = await executeWorkspaceTool(
+      "write",
+      { filePath: "hello.txt", content: "alpha\nbeta\ngamma\n" },
+      dir,
+    );
+    assert.equal(writeRes.isError, false);
+
+    const editRes = await executeWorkspaceTool(
+      "edit",
+      { filePath: "hello.txt", oldString: "beta", newString: "BETA_UPDATED" },
+      dir,
+    );
+    assert.equal(editRes.isError, false);
+
+    const grepRes = await executeWorkspaceTool(
+      "grep",
+      { pattern: "BETA_UPDATED" },
+      dir,
+    );
+    assert.equal(grepRes.isError, false);
+    assert.match(grepRes.output, /hello\.txt:2: BETA_UPDATED/);
+
+    // Attempt path traversal outside workspace
+    const escapeRes = await executeWorkspaceTool(
+      "read",
+      { filePath: "../../etc/passwd" },
+      dir,
+    );
+    assert.equal(escapeRes.isError, true);
+    assert.match(escapeRes.output, /Access denied/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("discovers custom OpenCode-style markdown agents from .opencode/agents/", () => {
+  const dir = makeTempDir("agy-local-agents-");
+  try {
+    const agentsDir = path.join(dir, ".opencode", "agents");
+    fs.mkdirSync(agentsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agentsDir, "sql-auditor.md"),
+      [
+        "---",
+        "name: sql-auditor",
+        "description: Audits SQL queries for injection risks",
+        "model: ollama/qwen2.5-coder:7b",
+        "maxSteps: 6",
+        "tools:",
+        "  read: true",
+        "  grep: true",
+        "  write: false",
+        "  bash: false",
+        "---",
+        "You audit SQL queries strictly.",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const config = loadConfig(dir);
+    const agents = discoverAgents(config, dir);
+    const auditor = agents.get("sql-auditor");
+    assert.ok(auditor);
+    assert.equal(auditor.model, "ollama/qwen2.5-coder:7b");
+    assert.equal(auditor.maxSteps, 6);
+    assert.equal(auditor.tools.read, true);
+    assert.equal(auditor.tools.write, false);
+    assert.equal(auditor.tools.bash, false);
+    assert.equal(auditor.source, "workspace");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("end-to-end multi-step tool loop and session resume against mock OpenAI server", async () => {
+  const workspace = makeTempDir("agy-local-ws-");
+  const sessionsDir = makeTempDir("agy-local-sess-");
+  fs.writeFileSync(
+    path.join(workspace, "secret.txt"),
+    "The magic number is 42.\n",
+    "utf8",
+  );
+
+  let callCount = 0;
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      messages: Array<{ role: string; content: string | null }>;
+    };
+
+    callCount++;
+    res.setHeader("Content-Type", "application/json");
+
+    if (callCount === 1) {
+      // Step 1: Model asks to read secret.txt
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call_1",
+                    type: "function",
+                    function: {
+                      name: "read",
+                      arguments: JSON.stringify({ filePath: "secret.txt" }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 50, completion_tokens: 20, total_tokens: 70 },
+        }),
+      );
+      return;
+    }
+
+    if (callCount === 2) {
+      // Step 2: Model saw tool output and answers
+      const toolMsg = body.messages.find((m) => m.role === "tool");
+      assert.ok(toolMsg?.content?.includes("42"));
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                role: "assistant",
+                content: "Found it: the magic number in secret.txt is 42.",
+              },
+            },
+          ],
+          usage: { prompt_tokens: 80, completion_tokens: 15, total_tokens: 95 },
+        }),
+      );
+      return;
+    }
+
+    // Step 3: Resumed session turn
+    assert.ok(
+      body.messages.some(
+        (m) => m.role === "assistant" && m.content?.includes("42"),
+      ),
+    );
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              role: "assistant",
+              content: "42 doubled is 84.",
+            },
+          },
+        ],
+        usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+
+  try {
+    fs.writeFileSync(
+      path.join(workspace, ".agy-local-agents.json"),
+      JSON.stringify({
+        defaultProvider: "mock",
+        defaultModel: "mock/test-model",
+        providers: {
+          mock: {
+            baseURL: `http://127.0.0.1:${address.port}/v1`,
+            defaultModel: "test-model",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const first = await runLocalSubagent(
+      {
+        agentName: "explore",
+        prompt: "What is the magic number in secret.txt?",
+        workingDir: workspace,
+      },
+      sessionsDir,
+    );
+
+    assert.equal(first.stepsUsed, 2);
+    assert.equal(first.toolCalls.length, 1);
+    assert.equal(first.toolCalls[0].tool, "read");
+    assert.match(first.output, /42/);
+    assert.equal(first.usage.totalTokens, 165);
+
+    // Resume the same session
+    const second = await runLocalSubagent(
+      {
+        agentName: "explore",
+        prompt: "Double that number.",
+        workingDir: workspace,
+        sessionId: first.sessionId,
+      },
+      sessionsDir,
+    );
+
+    assert.equal(second.sessionId, first.sessionId);
+    assert.match(second.output, /84/);
+  } finally {
+    server.close();
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(sessionsDir, { recursive: true, force: true });
+  }
+});
