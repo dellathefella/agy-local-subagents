@@ -17,6 +17,14 @@ export const ALL_TOOLS: ToolName[] = [
   "bash",
 ];
 
+export interface CompactionConfig {
+  auto: boolean;
+  keep: {
+    tokens: number;
+  };
+  buffer: number;
+}
+
 export interface ModelConfig {
   modelID?: string;
   name?: string;
@@ -28,6 +36,10 @@ export interface ModelConfig {
     tools?: boolean;
     input?: string[];
     output?: string[];
+    reasoning?: {
+      supported?: boolean;
+      effort?: string[];
+    };
   };
   body?: Record<string, unknown>;
 }
@@ -48,6 +60,13 @@ export interface LocalSubagentsConfig {
   smallModel?: string;
   defaultMaxSteps: number;
   defaultTimeoutMs: number;
+  defaultTemperature?: number;
+  maxTemperature?: number;
+  defaultTopP?: number;
+  defaultContextLimit?: number;
+  defaultMaxOutputTokens?: number;
+  defaultReasoningEffort?: string;
+  compaction: CompactionConfig;
   providers: Record<string, ProviderConfig>;
   agents?: Record<
     string,
@@ -66,8 +85,12 @@ export interface AgentFrontmatter {
   mode?: "subagent" | "primary" | "all";
   model?: string;
   temperature?: number;
+  maxTemperature?: number;
+  topP?: number;
   maxSteps?: number;
   maxTokens?: number;
+  contextLimit?: number;
+  reasoningEffort?: string;
   tools?: Partial<Record<ToolName, boolean>> | ToolName[];
   hidden?: boolean;
 }
@@ -78,8 +101,12 @@ export interface AgentDefinition {
   mode: "subagent" | "primary" | "all";
   model: string;
   temperature?: number;
+  maxTemperature?: number;
+  topP?: number;
   maxSteps: number;
   maxTokens?: number;
+  contextLimit?: number;
+  reasoningEffort?: string;
   tools: Record<ToolName, boolean>;
   systemPrompt: string;
   source: "builtin" | "opencode" | "global" | "workspace" | "config";
@@ -95,6 +122,8 @@ export interface ResolvedModel {
   headers?: Record<string, string>;
   timeoutMs?: number;
   supportsTools: boolean;
+  supportsReasoning: boolean;
+  contextLimit?: number;
   maxOutputTokens?: number;
   extraBody?: Record<string, unknown>;
 }
@@ -151,6 +180,10 @@ export interface DelegateOptions {
   sessionId?: string;
   maxStepsOverride?: number;
   temperatureOverride?: number;
+  topPOverride?: number;
+  maxTokensOverride?: number;
+  contextLimitOverride?: number;
+  reasoningEffortOverride?: string;
   timeoutMs?: number;
 }
 

@@ -26,6 +26,58 @@ function parseToolArgs(raw: string): Record<string, unknown> {
   }
 }
 
+function estimateMessageTokens(msg: ChatMessage): number {
+  const contentLen = msg.content ? msg.content.length : 0;
+  const toolLen = msg.tool_calls ? JSON.stringify(msg.tool_calls).length : 0;
+  return Math.ceil((contentLen + toolLen) / 4) + 8;
+}
+
+/**
+ * OpenCode-style context compaction: if estimated context exceeds
+ * (contextLimit - compaction.buffer), preserves the system prompt, the initial
+ * user prompt, and the newest messages fitting within `compaction.keep.tokens`,
+ * summarizing/pruning older middle turns so the local model never overflows.
+ */
+export function compactMessagesIfNeeded(
+  messages: ChatMessage[],
+  contextLimit: number | undefined,
+  compaction: { auto: boolean; keep: { tokens: number }; buffer: number },
+): ChatMessage[] {
+  if (!compaction.auto || !contextLimit || contextLimit <= 0) return messages;
+  const threshold = Math.max(4096, contextLimit - compaction.buffer);
+  const totalEst = messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+  if (totalEst <= threshold || messages.length <= 4) return messages;
+
+  const head = messages.slice(0, 2); // system + original user prompt
+  const tail: ChatMessage[] = [];
+  let keptTokens = 0;
+  const keepBudget = Math.max(2048, compaction.keep.tokens);
+
+  for (let i = messages.length - 1; i >= 2; i--) {
+    const tokens = estimateMessageTokens(messages[i]);
+    if (tail.length > 0 && keptTokens + tokens > keepBudget) break;
+    tail.unshift(messages[i]);
+    keptTokens += tokens;
+  }
+
+  // Ensure we don't start the kept tail with an orphaned "tool" message
+  while (tail.length > 0 && tail[0].role === "tool") {
+    tail.shift();
+  }
+
+  const droppedCount = messages.length - head.length - tail.length;
+  if (droppedCount <= 0) return messages;
+
+  return [
+    ...head,
+    {
+      role: "user",
+      content: `[Context compacted: ${droppedCount} earlier intermediate messages/tool outputs were pruned to stay within the ${contextLimit}-token context limit. Continue from the remaining recent context.]`,
+    },
+    ...tail,
+  ];
+}
+
 export async function runLocalSubagent(
   options: DelegateOptions,
   sessionsDir?: string,
@@ -51,7 +103,24 @@ export async function runLocalSubagent(
   );
   const timeoutMs =
     options.timeoutMs ?? resolvedModel.timeoutMs ?? config.defaultTimeoutMs;
-  const temperature = options.temperatureOverride ?? agent.temperature;
+  const temperature =
+    options.temperatureOverride ??
+    agent.temperature ??
+    config.defaultTemperature;
+  const maxTemperature = agent.maxTemperature ?? config.maxTemperature;
+  const topP = options.topPOverride ?? agent.topP ?? config.defaultTopP;
+  const maxTokens =
+    options.maxTokensOverride ??
+    agent.maxTokens ??
+    resolvedModel.maxOutputTokens;
+  const contextLimit =
+    options.contextLimitOverride ??
+    agent.contextLimit ??
+    resolvedModel.contextLimit;
+  const reasoningEffort =
+    options.reasoningEffortOverride ??
+    agent.reasoningEffort ??
+    config.defaultReasoningEffort;
   const enabledTools = resolvedModel.supportsTools
     ? getEnabledToolSchemas(agent.tools)
     : [];
@@ -100,13 +169,21 @@ export async function runLocalSubagent(
 
   for (let step = 1; step <= maxSteps; step++) {
     stepsUsed = step;
+    session.messages = compactMessagesIfNeeded(
+      session.messages,
+      contextLimit,
+      config.compaction,
+    );
 
     const completion = await callLocalChatCompletion({
       model: resolvedModel,
       messages: session.messages,
       tools: enabledTools,
       temperature,
-      maxTokens: agent.maxTokens,
+      maxTemperature,
+      topP,
+      maxTokens,
+      reasoningEffort,
       timeoutMs,
     });
 
@@ -177,7 +254,10 @@ export async function runLocalSubagent(
         messages: session.messages,
         tools: [],
         temperature,
-        maxTokens: agent.maxTokens,
+        maxTemperature,
+        topP,
+        maxTokens,
+        reasoningEffort,
         timeoutMs,
       });
       runUsage.promptTokens += summary.usage.promptTokens;

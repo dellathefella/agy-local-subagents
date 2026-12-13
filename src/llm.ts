@@ -21,10 +21,23 @@ export async function callLocalChatCompletion(params: {
   messages: ChatMessage[];
   tools: OpenAIToolSchema[];
   temperature?: number;
+  maxTemperature?: number;
+  topP?: number;
   maxTokens?: number;
+  reasoningEffort?: string;
   timeoutMs: number;
 }): Promise<ChatCompletionResponse> {
-  const { model, messages, tools, temperature, maxTokens, timeoutMs } = params;
+  const {
+    model,
+    messages,
+    tools,
+    temperature,
+    maxTemperature,
+    topP,
+    maxTokens,
+    reasoningEffort,
+    timeoutMs,
+  } = params;
   const url = `${model.baseURL.replace(/\/+$/, "")}/chat/completions`;
 
   const headers: Record<string, string> = {
@@ -45,7 +58,34 @@ export async function callLocalChatCompletion(params: {
     body.tools = tools;
     body.tool_choice = "auto";
   }
-  if (temperature !== undefined) body.temperature = temperature;
+
+  // Resolve effective temperature and clamp to maxTemperature ceiling if configured
+  const rawTemp =
+    temperature !== undefined
+      ? temperature
+      : typeof body.temperature === "number"
+        ? body.temperature
+        : undefined;
+  if (rawTemp !== undefined) {
+    body.temperature =
+      maxTemperature !== undefined ? Math.min(rawTemp, maxTemperature) : rawTemp;
+  }
+
+  if (topP !== undefined) {
+    body.top_p = topP;
+  }
+
+  if (reasoningEffort !== undefined) {
+    const existingKwargs =
+      body.chat_template_kwargs && typeof body.chat_template_kwargs === "object"
+        ? (body.chat_template_kwargs as Record<string, unknown>)
+        : {};
+    body.chat_template_kwargs = {
+      ...existingKwargs,
+      reasoning_effort: reasoningEffort,
+    };
+  }
+
   if (maxTokens !== undefined) {
     body.max_tokens = maxTokens;
   } else if (model.maxOutputTokens !== undefined && body.max_tokens === undefined) {

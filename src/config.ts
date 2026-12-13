@@ -56,6 +56,11 @@ export function getDefaultConfig(): LocalSubagentsConfig {
     defaultModel: "ollama/qwen2.5-coder:14b",
     defaultMaxSteps: Number(process.env.AGY_LOCAL_MAX_STEPS || 15),
     defaultTimeoutMs: Number(process.env.AGY_LOCAL_TIMEOUT_MS || 300_000),
+    compaction: {
+      auto: true,
+      keep: { tokens: 25_000 },
+      buffer: 30_000,
+    },
     providers: structuredClone(DEFAULT_PROVIDERS),
     agents: {},
     loadedOpenCodeConfigs: [],
@@ -104,6 +109,23 @@ function mergeConfig(
     smallModel: override.smallModel ?? base.smallModel,
     defaultMaxSteps: override.defaultMaxSteps ?? base.defaultMaxSteps,
     defaultTimeoutMs: override.defaultTimeoutMs ?? base.defaultTimeoutMs,
+    defaultTemperature: override.defaultTemperature ?? base.defaultTemperature,
+    maxTemperature: override.maxTemperature ?? base.maxTemperature,
+    defaultTopP: override.defaultTopP ?? base.defaultTopP,
+    defaultContextLimit:
+      override.defaultContextLimit ?? base.defaultContextLimit,
+    defaultMaxOutputTokens:
+      override.defaultMaxOutputTokens ?? base.defaultMaxOutputTokens,
+    defaultReasoningEffort:
+      override.defaultReasoningEffort ?? base.defaultReasoningEffort,
+    compaction: {
+      auto: override.compaction?.auto ?? base.compaction.auto,
+      keep: {
+        tokens:
+          override.compaction?.keep?.tokens ?? base.compaction.keep.tokens,
+      },
+      buffer: override.compaction?.buffer ?? base.compaction.buffer,
+    },
     providers: mergeProviders(base.providers, override.providers),
     agents: {
       ...(base.agents ?? {}),
@@ -152,8 +174,75 @@ export function loadConfig(workingDir?: string): LocalSubagentsConfig {
   if (process.env.AGY_LOCAL_MODEL) {
     config.defaultModel = process.env.AGY_LOCAL_MODEL;
   }
+  if (process.env.AGY_LOCAL_MAX_TEMPERATURE) {
+    config.maxTemperature = Number(process.env.AGY_LOCAL_MAX_TEMPERATURE);
+  }
+  if (process.env.AGY_LOCAL_CONTEXT_LIMIT) {
+    config.defaultContextLimit = Number(process.env.AGY_LOCAL_CONTEXT_LIMIT);
+  }
 
   return config;
+}
+
+/**
+ * Persists a partial configuration update to either the global config
+ * (~/.config/agy-local-subagents/config.json) or workspace (.agy-local-agents.json).
+ */
+export function saveConfigPatch(
+  patch: Partial<LocalSubagentsConfig>,
+  scope: "global" | "workspace" = "global",
+  workingDir?: string,
+): { path: string; config: LocalSubagentsConfig } {
+  const targetPath =
+    scope === "workspace" && workingDir
+      ? path.join(workingDir, ".agy-local-agents.json")
+      : GLOBAL_CONFIG_FILE;
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const existing = readJsonIfExists(targetPath) ?? {};
+  const nextRaw: Partial<LocalSubagentsConfig> = {
+    ...existing,
+    ...patch,
+    ...(existing.compaction || patch.compaction
+      ? {
+          compaction: {
+            auto: patch.compaction?.auto ?? existing.compaction?.auto ?? true,
+            keep: {
+              tokens:
+                patch.compaction?.keep?.tokens ??
+                existing.compaction?.keep?.tokens ??
+                25_000,
+            },
+            buffer:
+              patch.compaction?.buffer ?? existing.compaction?.buffer ?? 30_000,
+          },
+        }
+      : {}),
+    ...(existing.providers || patch.providers
+      ? { providers: mergeProviders(existing.providers ?? {}, patch.providers) }
+      : {}),
+    ...(existing.agents || patch.agents
+      ? { agents: { ...(existing.agents ?? {}), ...(patch.agents ?? {}) } }
+      : {}),
+  };
+
+  fs.writeFileSync(targetPath, JSON.stringify(nextRaw, null, 2) + "\n", "utf8");
+  return { path: targetPath, config: loadConfig(workingDir) };
+}
+
+/**
+ * Returns a copy of the resolved config with provider API keys redacted.
+ */
+export function redactConfig(
+  config: LocalSubagentsConfig,
+): LocalSubagentsConfig {
+  const copy = structuredClone(config);
+  for (const provider of Object.values(copy.providers)) {
+    if (provider.apiKey) {
+      provider.apiKey = "***redacted***";
+    }
+  }
+  return copy;
 }
 
 /**
@@ -202,7 +291,10 @@ export function resolveModel(
     headers: provider.headers,
     timeoutMs: provider.timeoutMs,
     supportsTools: modelMeta?.capabilities?.tools !== false,
-    maxOutputTokens: modelMeta?.limit?.output,
+    supportsReasoning: modelMeta?.capabilities?.reasoning?.supported === true,
+    contextLimit: modelMeta?.limit?.context ?? config.defaultContextLimit,
+    maxOutputTokens:
+      modelMeta?.limit?.output ?? config.defaultMaxOutputTokens,
     extraBody: modelMeta?.body,
   };
 }

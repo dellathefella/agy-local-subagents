@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { loadConfig } from "./config.js";
+import { loadConfig, redactConfig, saveConfigPatch } from "./config.js";
 import { discoverAgents } from "./agents.js";
 import { probeLocalModels } from "./llm.js";
 import { runLocalSubagent } from "./runner.js";
@@ -159,8 +159,48 @@ export function createMcpServer(): McpServer {
         .max(50)
         .optional()
         .describe("Override the maximum number of tool-use reasoning steps."),
+      temperature: z
+        .number()
+        .min(0)
+        .max(2)
+        .optional()
+        .describe("Override sampling temperature (clamped to maxTemperature if configured)."),
+      topP: z
+        .number()
+        .min(0)
+        .max(1)
+        .optional()
+        .describe("Override nucleus sampling top_p."),
+      maxTokens: z
+        .number()
+        .int()
+        .min(64)
+        .optional()
+        .describe("Override maximum output tokens for this run."),
+      contextLimit: z
+        .number()
+        .int()
+        .min(4096)
+        .optional()
+        .describe("Override context window limit (triggers OpenCode-style auto-compaction)."),
+      reasoningEffort: z
+        .enum(["minimal", "low", "medium", "high", "xhigh"])
+        .optional()
+        .describe("Override reasoning_effort for thinking-capable local models."),
     },
-    async ({ agent, prompt, workingDir, model, sessionId, maxSteps }) => {
+    async ({
+      agent,
+      prompt,
+      workingDir,
+      model,
+      sessionId,
+      maxSteps,
+      temperature,
+      topP,
+      maxTokens,
+      contextLimit,
+      reasoningEffort,
+    }) => {
       try {
         const res = await runLocalSubagent({
           agentName: agent,
@@ -169,6 +209,11 @@ export function createMcpServer(): McpServer {
           modelOverride: model,
           sessionId,
           maxStepsOverride: maxSteps,
+          temperatureOverride: temperature,
+          topPOverride: topP,
+          maxTokensOverride: maxTokens,
+          contextLimitOverride: contextLimit,
+          reasoningEffortOverride: reasoningEffort,
         });
         return {
           content: [{ type: "text", text: formatDelegateResult(res) }],
@@ -273,6 +318,112 @@ export function createMcpServer(): McpServer {
       }
       return {
         content: [{ type: "text", text: JSON.stringify(session, null, 2) }],
+      };
+    },
+  );
+
+  server.tool(
+    "get_local_config",
+    "Inspect the resolved local subagent configuration (merged from opencode.jsonc, global config, and workspace config), including maxTemperature, context limits, compaction, providers, and models (API keys redacted).",
+    {
+      workingDir: z
+        .string()
+        .optional()
+        .describe("Optional workspace directory to include workspace overrides."),
+    },
+    async ({ workingDir }) => {
+      const cfg = redactConfig(loadConfig(workingDir || process.cwd()));
+      return {
+        content: [{ type: "text", text: JSON.stringify(cfg, null, 2) }],
+      };
+    },
+  );
+
+  server.tool(
+    "update_local_config",
+    "Update global (~/.config/agy-local-subagents/config.json) or workspace (.agy-local-agents.json) configuration settings such as defaultModel, maxTemperature, defaultTemperature, defaultTopP, defaultContextLimit, defaultMaxOutputTokens, defaultReasoningEffort, defaultMaxSteps, or OpenCode-style compaction.",
+    {
+      scope: z
+        .enum(["global", "workspace"])
+        .default("global")
+        .describe("Whether to persist the update globally or in the workspace."),
+      workingDir: z
+        .string()
+        .optional()
+        .describe("Workspace directory (required when scope='workspace')."),
+      defaultModel: z.string().optional(),
+      defaultProvider: z.string().optional(),
+      defaultMaxSteps: z.number().int().min(1).max(100).optional(),
+      defaultTimeoutMs: z.number().int().min(5000).optional(),
+      defaultTemperature: z.number().min(0).max(2).optional(),
+      maxTemperature: z.number().min(0).max(2).optional(),
+      defaultTopP: z.number().min(0).max(1).optional(),
+      defaultContextLimit: z.number().int().min(4096).optional(),
+      defaultMaxOutputTokens: z.number().int().min(64).optional(),
+      defaultReasoningEffort: z
+        .enum(["minimal", "low", "medium", "high", "xhigh"])
+        .optional(),
+      compaction: z
+        .object({
+          auto: z.boolean().optional(),
+          keepTokens: z.number().int().min(1024).optional(),
+          buffer: z.number().int().min(1024).optional(),
+        })
+        .optional(),
+    },
+    async (args) => {
+      const patch: Record<string, unknown> = {};
+      if (args.defaultModel !== undefined) patch.defaultModel = args.defaultModel;
+      if (args.defaultProvider !== undefined)
+        patch.defaultProvider = args.defaultProvider;
+      if (args.defaultMaxSteps !== undefined)
+        patch.defaultMaxSteps = args.defaultMaxSteps;
+      if (args.defaultTimeoutMs !== undefined)
+        patch.defaultTimeoutMs = args.defaultTimeoutMs;
+      if (args.defaultTemperature !== undefined)
+        patch.defaultTemperature = args.defaultTemperature;
+      if (args.maxTemperature !== undefined)
+        patch.maxTemperature = args.maxTemperature;
+      if (args.defaultTopP !== undefined) patch.defaultTopP = args.defaultTopP;
+      if (args.defaultContextLimit !== undefined)
+        patch.defaultContextLimit = args.defaultContextLimit;
+      if (args.defaultMaxOutputTokens !== undefined)
+        patch.defaultMaxOutputTokens = args.defaultMaxOutputTokens;
+      if (args.defaultReasoningEffort !== undefined)
+        patch.defaultReasoningEffort = args.defaultReasoningEffort;
+      if (args.compaction) {
+        patch.compaction = {
+          ...(args.compaction.auto !== undefined
+            ? { auto: args.compaction.auto }
+            : {}),
+          ...(args.compaction.keepTokens !== undefined
+            ? { keep: { tokens: args.compaction.keepTokens } }
+            : {}),
+          ...(args.compaction.buffer !== undefined
+            ? { buffer: args.compaction.buffer }
+            : {}),
+        };
+      }
+
+      const saved = saveConfigPatch(
+        patch,
+        args.scope,
+        args.workingDir || process.cwd(),
+      );
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                savedTo: saved.path,
+                effectiveConfig: redactConfig(saved.config),
+              },
+              null,
+              2,
+            ),
+          },
+        ],
       };
     },
   );

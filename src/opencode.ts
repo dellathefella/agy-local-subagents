@@ -43,6 +43,11 @@ interface RawOpenCodeAgent {
 interface RawOpenCodeConfig {
   model?: string;
   small_model?: string;
+  compaction?: {
+    auto?: boolean;
+    keep?: { tokens?: number };
+    buffer?: number;
+  };
   providers?: Record<string, RawOpenCodeProvider>;
   provider?: Record<string, RawOpenCodeProvider>;
   agents?: Record<string, RawOpenCodeAgent>;
@@ -152,6 +157,7 @@ export function loadOpenCodeOverlay(workingDir?: string): {
   const agents: NonNullable<LocalSubagentsConfig["agents"]> = {};
   let defaultModel: string | undefined;
   let smallModel: string | undefined;
+  let compaction: LocalSubagentsConfig["compaction"] | undefined;
 
   for (const filePath of getOpenCodeConfigPaths(workingDir)) {
     const raw = readOpenCodeFile(filePath);
@@ -160,6 +166,15 @@ export function loadOpenCodeOverlay(workingDir?: string): {
 
     if (raw.model) defaultModel = raw.model;
     if (raw.small_model) smallModel = raw.small_model;
+    if (raw.compaction) {
+      compaction = {
+        auto: raw.compaction.auto ?? compaction?.auto ?? true,
+        keep: {
+          tokens: raw.compaction.keep?.tokens ?? compaction?.keep.tokens ?? 25_000,
+        },
+        buffer: raw.compaction.buffer ?? compaction?.buffer ?? 30_000,
+      };
+    }
 
     const rawProviders = {
       ...(raw.provider ?? {}),
@@ -247,6 +262,7 @@ export function loadOpenCodeOverlay(workingDir?: string): {
       ...(defaultProvider ? { defaultProvider } : {}),
       ...(defaultModel ? { defaultModel } : {}),
       ...(smallModel ? { smallModel } : {}),
+      ...(compaction ? { compaction } : {}),
       ...(Object.keys(providers).length > 0 ? { providers } : {}),
       ...(Object.keys(agents).length > 0 ? { agents } : {}),
     },

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { loadConfig } from "./config.js";
+import { loadConfig, redactConfig, saveConfigPatch } from "./config.js";
 import { discoverAgents } from "./agents.js";
 import { probeLocalModels } from "./llm.js";
 import { runLocalSubagent } from "./runner.js";
@@ -13,13 +13,20 @@ Usage:
                                                      Start MCP server (stdio by default, or Streamable HTTP with --http)
   agy-local-subagents agents [--dir <path>]          List discovered local subagents
   agy-local-subagents models [--dir <path>]          Probe configured local model servers
+  agy-local-subagents config show [--dir <path>]     Show merged config (API keys redacted)
+  agy-local-subagents config set <key> <value> [--workspace]
+                                                     Update a config value (e.g. maxTemperature, defaultContextLimit, defaultModel)
   agy-local-subagents run <agent> "<prompt>" [opts]  Run a local subagent directly from the CLI
 
 Options for 'run':
-  --dir <path>       Workspace directory (default: cwd)
-  --model <spec>     Override model (e.g. heteroclifford-o1/heteroclifford-27b-o1-fast)
-  --session <id>     Resume an existing session
-  --max-steps <n>    Override max tool-use steps
+  --dir <path>              Workspace directory (default: cwd)
+  --model <spec>            Override model (e.g. heteroclifford-o1/heteroclifford-27b-o1-fast)
+  --session <id>            Resume an existing session
+  --max-steps <n>           Override max tool-use steps
+  --temperature <n>         Override temperature (clamped by maxTemperature)
+  --max-tokens <n>          Override max output tokens
+  --context-limit <n>       Override context window limit
+  --reasoning-effort <lvl>  Override reasoning_effort (minimal|low|medium|high|xhigh)
 `);
 }
 
@@ -82,6 +89,40 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === "config") {
+    const sub = rest[0] || "show";
+    const dir = getFlag(rest, "--dir") || process.cwd();
+    if (sub === "show") {
+      console.log(JSON.stringify(redactConfig(loadConfig(dir)), null, 2));
+      return;
+    }
+    if (sub === "set") {
+      const key = rest[1];
+      const rawVal = rest[2];
+      if (!key || rawVal === undefined) {
+        console.error("Usage: agy-local-subagents config set <key> <value> [--workspace]");
+        process.exit(1);
+      }
+      const scope = rest.includes("--workspace") ? "workspace" : "global";
+      let parsed: unknown = rawVal;
+      if (rawVal === "true") parsed = true;
+      else if (rawVal === "false") parsed = false;
+      else if (!Number.isNaN(Number(rawVal)) && rawVal.trim() !== "") parsed = Number(rawVal);
+
+      const patch: Record<string, unknown> = {};
+      if (key === "compaction.auto") patch.compaction = { auto: Boolean(parsed) };
+      else if (key === "compaction.buffer") patch.compaction = { buffer: Number(parsed) };
+      else if (key === "compaction.keep.tokens") patch.compaction = { keep: { tokens: Number(parsed) } };
+      else patch[key] = parsed;
+
+      const saved = saveConfigPatch(patch, scope, dir);
+      console.log(`Updated ${saved.path}`);
+      return;
+    }
+    console.error(`Unknown config subcommand: ${sub}`);
+    process.exit(1);
+  }
+
   if (cmd === "run") {
     const agentName = rest[0];
     const prompt = rest[1];
@@ -93,6 +134,10 @@ async function main(): Promise<void> {
     const model = getFlag(rest, "--model");
     const sessionId = getFlag(rest, "--session");
     const maxStepsRaw = getFlag(rest, "--max-steps");
+    const tempRaw = getFlag(rest, "--temperature");
+    const maxTokensRaw = getFlag(rest, "--max-tokens");
+    const contextLimitRaw = getFlag(rest, "--context-limit");
+    const reasoningEffort = getFlag(rest, "--reasoning-effort");
 
     const res = await runLocalSubagent({
       agentName,
@@ -101,6 +146,10 @@ async function main(): Promise<void> {
       modelOverride: model,
       sessionId,
       maxStepsOverride: maxStepsRaw ? Number(maxStepsRaw) : undefined,
+      temperatureOverride: tempRaw ? Number(tempRaw) : undefined,
+      maxTokensOverride: maxTokensRaw ? Number(maxTokensRaw) : undefined,
+      contextLimitOverride: contextLimitRaw ? Number(contextLimitRaw) : undefined,
+      reasoningEffortOverride: reasoningEffort,
     });
 
     console.log(res.output);

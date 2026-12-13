@@ -4,10 +4,10 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { runLocalSubagent } from "../runner.js";
+import { compactMessagesIfNeeded, runLocalSubagent } from "../runner.js";
 import { executeWorkspaceTool } from "../tools.js";
 import { discoverAgents } from "../agents.js";
-import { loadConfig, resolveModel } from "../config.js";
+import { loadConfig, resolveModel, saveConfigPatch } from "../config.js";
 import { stripJsonComments } from "../opencode.js";
 
 function makeTempDir(prefix: string): string {
@@ -312,6 +312,51 @@ test("parses opencode.jsonc providers, model aliases, extra body params, and dis
       else process.env.OPENCODE_CONFIG_DIR = prevDir;
     }
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("enforces OpenCode compaction and workspace config patch (maxTemperature, contextLimit)", () => {
+  const dir = makeTempDir("agy-config-patch-");
+  const prevDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = dir;
+  try {
+    const saved = saveConfigPatch(
+      {
+        maxTemperature: 0.5,
+        defaultContextLimit: 16384,
+        compaction: { auto: true, keep: { tokens: 2048 }, buffer: 4096 },
+      },
+      "workspace",
+      dir,
+    );
+    assert.equal(saved.config.maxTemperature, 0.5);
+    assert.equal(saved.config.defaultContextLimit, 16384);
+    assert.equal(saved.config.compaction.buffer, 4096);
+
+    // Build oversized history to trigger compaction
+    const big = "x".repeat(20_000);
+    const messages = [
+      { role: "system" as const, content: "sys" },
+      { role: "user" as const, content: "goal" },
+      { role: "assistant" as const, content: big },
+      { role: "user" as const, content: big },
+      { role: "assistant" as const, content: big },
+      { role: "user" as const, content: "latest" },
+    ];
+    const compacted = compactMessagesIfNeeded(
+      messages,
+      16384,
+      saved.config.compaction,
+    );
+    assert.ok(compacted.length < messages.length);
+    assert.equal(compacted[0].content, "sys");
+    assert.equal(compacted[1].content, "goal");
+    assert.match(compacted[2].content ?? "", /Context compacted/);
+    assert.equal(compacted[compacted.length - 1].content, "latest");
+  } finally {
+    if (prevDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevDir;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

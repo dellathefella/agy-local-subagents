@@ -127,8 +127,12 @@ export function parseAgentMarkdown(
     mode,
     model: frontmatter.model?.trim() || config.defaultModel,
     temperature: frontmatter.temperature,
+    maxTemperature: frontmatter.maxTemperature,
+    topP: frontmatter.topP,
     maxSteps: frontmatter.maxSteps ?? config.defaultMaxSteps,
     maxTokens: frontmatter.maxTokens,
+    contextLimit: frontmatter.contextLimit,
+    reasoningEffort: frontmatter.reasoningEffort,
     tools: makeToolMap(frontmatter.tools, true),
     systemPrompt:
       body || `You are the "${name}" local subagent. Complete the delegated task accurately.`,
@@ -225,12 +229,16 @@ export function discoverAgents(
         mode: spec.mode ?? existing?.mode ?? "subagent",
         model: spec.model ?? existing?.model ?? config.defaultModel,
         temperature: spec.temperature ?? existing?.temperature,
+        maxTemperature: spec.maxTemperature ?? existing?.maxTemperature,
+        topP: spec.topP ?? existing?.topP,
         maxSteps:
           spec.maxSteps ??
           spec.steps ??
           existing?.maxSteps ??
           config.defaultMaxSteps,
         maxTokens: spec.maxTokens ?? existing?.maxTokens,
+        contextLimit: spec.contextLimit ?? existing?.contextLimit,
+        reasoningEffort: spec.reasoningEffort ?? existing?.reasoningEffort,
         tools: spec.tools
           ? makeToolMap(spec.tools, true)
           : (existing?.tools ?? makeToolMap(undefined, true)),

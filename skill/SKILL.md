@@ -1,29 +1,27 @@
 ---
 name: local-subagents
-description: Delegate coding, research, and review subtasks to local LLM subagents (Ollama, LM Studio, vLLM, llama.cpp) via the agy-local-subagents MCP server, similar to OpenCode subagents. Use when the user asks to offload work to a local model, run a local subagent, or conserve cloud quota with local models.
+description: Delegate coding, research, and review subtasks to local LLM subagents (OpenCode providers such as mlx, heteroclifford-o1, arcflash-b60, plus Ollama, LM Studio, vLLM, llama.cpp) via the agy-local-subagents MCP server, similar to OpenCode subagents. Use when the user asks to offload work to a local model, run a local subagent, configure local model limits, or conserve cloud quota with local models.
 ---
 
 # Local Subagents (OpenCode-style Delegation)
 
-When the `local-subagents` MCP server is connected, you can delegate focused subtasks to local models (Ollama, LM Studio, vLLM, llama.cpp) that run their own isolated tool-use loops in the workspace.
+When the `local-subagents` MCP server is connected, you can delegate focused subtasks to local models configured in `~/.config/opencode/opencode.jsonc` (or Ollama/LM Studio/vLLM/llama.cpp). Each subagent runs its own isolated multi-step tool-use loop in the workspace with OpenCode-style context compaction.
 
 ## Available MCP Tools
 
-1. **`list_local_agents`** — Discover available local subagents (`explore`, `coder`, `reviewer`, plus any custom agents in `.opencode/agents/` or `.agents/local-agents/`).
-2. **`list_local_models`** — Probe configured local model servers to see which providers are running and which models are loaded.
+1. **`list_local_agents`** — Discover available local subagents (loaded from `opencode.jsonc`, `.opencode/agents/`, `.agents/local-agents/`, and built-ins).
+2. **`list_local_models`** — Probe configured local model servers to see which providers are reachable and which models are live.
 3. **`delegate_task`** — Delegate a self-contained task to a named local subagent.
    - Pass `workingDir` as the active workspace root.
-   - Optionally pass `model` (e.g., `ollama/qwen2.5-coder:14b`) to override the agent's default model.
-   - Pass `sessionId` from a prior result to continue that subagent's conversation with its full context.
-4. **`delegate_parallel`** — Fan out multiple independent subtasks to local subagents concurrently.
-5. **`list_local_sessions` / `get_local_session`** — Inspect past subagent sessions and tool-call traces.
+   - Optionally override `model`, `maxSteps`, `temperature`, `topP`, `maxTokens`, `contextLimit`, or `reasoningEffort`.
+   - Pass `sessionId` from a prior result to resume that subagent's conversation with its full context.
+4. **`delegate_parallel`** — Fan out up to 64 independent subtasks to local subagents concurrently.
+5. **`get_local_config` / `update_local_config`** — Inspect or persist global/workspace config settings (`defaultModel`, `maxTemperature`, `defaultTemperature`, `defaultContextLimit`, `defaultMaxOutputTokens`, `defaultReasoningEffort`, and OpenCode `compaction`).
+6. **`list_local_sessions` / `get_local_session`** — Inspect past subagent sessions and tool-call traces.
 
 ## Delegation Best Practices
 
-- **Check models first** if unsure what is loaded locally (`list_local_models`).
+- **Check models first** if unsure which local inference servers are currently up (`list_local_models`).
 - **Keep prompts self-contained**: local subagents start with a fresh context window, so include exact file paths, constraints, and what to return.
-- **Pick the right agent**:
-  - `explore` for read-only codebase research and summaries.
-  - `reviewer` for read-only code/diff audits.
-  - `coder` for scoped edits and running tests.
-- **Verify critical edits**: after a local `coder` subagent edits files, review the diff or run tests before reporting done.
+- **Match the worker to the task**: use high-concurrency workers (e.g., `heteroclifford-worker` / `general`) for parallel research or batch edits, and read-only `reviewer` for audits.
+- **Verify critical edits**: after a local subagent edits files, review the diff or run tests before reporting done.
