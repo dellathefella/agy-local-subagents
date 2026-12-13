@@ -1,0 +1,164 @@
+import type {
+  ChatMessage,
+  ResolvedModel,
+  TokenUsage,
+  ToolCall,
+} from "./types.js";
+import type { OpenAIToolSchema } from "./tools.js";
+
+export interface ChatCompletionResponse {
+  message: {
+    role: "assistant";
+    content: string | null;
+    tool_calls?: ToolCall[];
+  };
+  usage: TokenUsage;
+  finishReason: string | null;
+}
+
+export async function callLocalChatCompletion(params: {
+  model: ResolvedModel;
+  messages: ChatMessage[];
+  tools: OpenAIToolSchema[];
+  temperature?: number;
+  maxTokens?: number;
+  timeoutMs: number;
+}): Promise<ChatCompletionResponse> {
+  const { model, messages, tools, temperature, maxTokens, timeoutMs } = params;
+  const url = `${model.baseURL.replace(/\/+$/, "")}/chat/completions`;
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(model.headers ?? {}),
+  };
+  if (model.apiKey) {
+    headers["Authorization"] = `Bearer ${model.apiKey}`;
+  }
+
+  const body: Record<string, unknown> = {
+    model: model.modelId,
+    messages,
+    stream: false,
+  };
+  if (tools.length > 0) {
+    body.tools = tools;
+    body.tool_choice = "auto";
+  }
+  if (temperature !== undefined) body.temperature = temperature;
+  if (maxTokens !== undefined) body.max_tokens = maxTokens;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (err: unknown) {
+    clearTimeout(timer);
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Failed to reach local model server "${model.providerName}" at ${url}: ${msg}`,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(
+      `Local model server "${model.providerName}" (${model.modelId}) returned HTTP ${response.status}: ${text.slice(0, 500)}`,
+    );
+  }
+
+  const json = (await response.json()) as {
+    choices?: Array<{
+      message?: {
+        role?: string;
+        content?: string | null;
+        tool_calls?: ToolCall[];
+      };
+      finish_reason?: string | null;
+    }>;
+    usage?: {
+      prompt_tokens?: number;
+      completion_tokens?: number;
+      total_tokens?: number;
+    };
+  };
+
+  const choice = json.choices?.[0];
+  if (!choice?.message) {
+    throw new Error(
+      `Local model server returned an empty response (no choices[0].message).`,
+    );
+  }
+
+  return {
+    message: {
+      role: "assistant",
+      content: choice.message.content ?? null,
+      tool_calls: choice.message.tool_calls,
+    },
+    usage: {
+      promptTokens: json.usage?.prompt_tokens ?? 0,
+      completionTokens: json.usage?.completion_tokens ?? 0,
+      totalTokens:
+        json.usage?.total_tokens ??
+        (json.usage?.prompt_tokens ?? 0) + (json.usage?.completion_tokens ?? 0),
+    },
+    finishReason: choice.finish_reason ?? null,
+  };
+}
+
+export async function probeLocalModels(
+  providerName: string,
+  baseURL: string,
+  apiKey?: string,
+  timeoutMs = 5000,
+): Promise<{
+  provider: string;
+  baseURL: string;
+  reachable: boolean;
+  models: string[];
+  error?: string;
+}> {
+  const url = `${baseURL.replace(/\/+$/, "")}/models`;
+  const headers: Record<string, string> = {};
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(url, { headers, signal: controller.signal });
+    if (!res.ok) {
+      return {
+        provider: providerName,
+        baseURL,
+        reachable: false,
+        models: [],
+        error: `HTTP ${res.status}`,
+      };
+    }
+    const data = (await res.json()) as { data?: Array<{ id?: string }> };
+    const models = (data.data ?? [])
+      .map((m) => m.id)
+      .filter((id): id is string => Boolean(id));
+    return { provider: providerName, baseURL, reachable: true, models };
+  } catch (err: unknown) {
+    return {
+      provider: providerName,
+      baseURL,
+      reachable: false,
+      models: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
