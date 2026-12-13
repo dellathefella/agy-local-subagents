@@ -17,6 +17,9 @@ export interface ActiveTaskSnapshot {
   lastAction: string;
   toolCallCount: number;
   usage: TokenUsage;
+  lastTokensPerSec: number;
+  avgTokensPerSec: number;
+  llmDurationMs: number;
   doomLoopDetected: boolean;
   error?: string;
 }
@@ -59,6 +62,9 @@ export function registerTask(params: {
       lastAction: "initializing",
       toolCallCount: 0,
       usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0 },
+      lastTokensPerSec: 0,
+      avgTokensPerSec: 0,
+      llmDurationMs: 0,
       doomLoopDetected: false,
     },
   };
@@ -71,7 +77,15 @@ export function updateTask(
   patch: Partial<
     Pick<
       ActiveTaskSnapshot,
-      "status" | "currentStep" | "lastAction" | "toolCallCount" | "usage" | "doomLoopDetected"
+      | "status"
+      | "currentStep"
+      | "lastAction"
+      | "toolCallCount"
+      | "usage"
+      | "lastTokensPerSec"
+      | "avgTokensPerSec"
+      | "llmDurationMs"
+      | "doomLoopDetected"
     >
   >,
 ): void {
@@ -82,6 +96,9 @@ export function updateTask(
   if (patch.lastAction !== undefined) record.snapshot.lastAction = patch.lastAction;
   if (patch.toolCallCount !== undefined) record.snapshot.toolCallCount = patch.toolCallCount;
   if (patch.usage !== undefined) record.snapshot.usage = { ...patch.usage };
+  if (patch.lastTokensPerSec !== undefined) record.snapshot.lastTokensPerSec = patch.lastTokensPerSec;
+  if (patch.avgTokensPerSec !== undefined) record.snapshot.avgTokensPerSec = patch.avgTokensPerSec;
+  if (patch.llmDurationMs !== undefined) record.snapshot.llmDurationMs = patch.llmDurationMs;
   if (patch.doomLoopDetected !== undefined) {
     record.snapshot.doomLoopDetected = patch.doomLoopDetected;
   }
@@ -134,15 +151,23 @@ export function cancelTask(sessionId: string): {
 export function listActiveTasks(includeRecent = true): {
   active: ActiveTaskSnapshot[];
   recent: ActiveTaskSnapshot[];
+  aggregateTokensPerSec: number;
 } {
   const now = Date.now();
   const active = Array.from(activeTasks.values()).map((r) => ({
     ...r.snapshot,
     elapsedMs: now - r.startedAtMs,
   }));
+  const aggregateTokensPerSec = Number(
+    active
+      .filter((t) => t.status === "running")
+      .reduce((sum, t) => sum + (t.lastTokensPerSec || t.avgTokensPerSec || 0), 0)
+      .toFixed(1),
+  );
   return {
     active,
     recent: includeRecent ? [...recentFinished] : [],
+    aggregateTokensPerSec,
   };
 }
 

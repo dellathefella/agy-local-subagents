@@ -237,8 +237,14 @@ export async function runLocalSubagent(
     totalTokens: 0,
     cachedTokens: 0,
   };
+  let totalLlmDurationMs = 0;
 
-  const recordUsage = (stepNum: number, u: TokenUsage) => {
+  const recordUsage = (
+    stepNum: number,
+    u: TokenUsage,
+    llmDurationMs = 0,
+    stepTokensPerSec = 0,
+  ) => {
     const cached = u.cachedTokens ?? 0;
     const reported = Boolean(u.cacheReported) || cached > 0;
     runUsage.promptTokens += u.promptTokens;
@@ -246,6 +252,19 @@ export async function runLocalSubagent(
     runUsage.totalTokens += u.totalTokens;
     runUsage.cachedTokens = (runUsage.cachedTokens ?? 0) + cached;
     if (reported) runUsage.cacheReported = true;
+
+    totalLlmDurationMs += llmDurationMs;
+    const avgTps =
+      totalLlmDurationMs > 0 && runUsage.completionTokens > 0
+        ? Number((runUsage.completionTokens / (totalLlmDurationMs / 1000)).toFixed(1))
+        : stepTokensPerSec;
+
+    updateTask(session.id, {
+      usage: runUsage,
+      lastTokensPerSec: stepTokensPerSec,
+      avgTokensPerSec: avgTps,
+      llmDurationMs: totalLlmDurationMs,
+    });
 
     session.usage.promptTokens += u.promptTokens;
     session.usage.completionTokens += u.completionTokens;
@@ -329,7 +348,7 @@ export async function runLocalSubagent(
         signal,
       });
 
-      recordUsage(step, completion.usage);
+      recordUsage(step, completion.usage, completion.durationMs, completion.tokensPerSec);
 
       const assistantMessage: ChatMessage = {
         role: "assistant",
@@ -393,7 +412,7 @@ export async function runLocalSubagent(
           timeoutMs,
           signal,
         });
-        recordUsage(step, summary.usage);
+        recordUsage(step, summary.usage, summary.durationMs, summary.tokensPerSec);
         finalOutput =
           summary.message.content?.trim() ||
           "(stopped early due to repeated identical tool calls)";
@@ -493,7 +512,7 @@ export async function runLocalSubagent(
           timeoutMs,
           signal,
         });
-        recordUsage(step, summary.usage);
+        recordUsage(step, summary.usage, summary.durationMs, summary.tokensPerSec);
         finalOutput = summary.message.content?.trim() || "(max steps reached)";
         session.messages.push({ role: "assistant", content: finalOutput });
         flushSession();

@@ -848,6 +848,11 @@ export function renderDashboardHtml(): string {
               <div class="kpi-value" id="topActiveKpi">0 / 0</div>
               <div class="kpi-sub">across all AGY sessions</div>
             </div>
+            <div class="kpi" style="--kpi-color:#22d3ee;">
+              <div class="kpi-label">Live Throughput</div>
+              <div class="kpi-value" id="topTpsKpi" style="color:#22d3ee;">0.0 tok/s</div>
+              <div class="kpi-sub">aggregate decode speed</div>
+            </div>
             <div class="kpi" style="--kpi-color:#a78bfa;">
               <div class="kpi-label">Total Tokens (All Time)</div>
               <div class="kpi-value" id="topTokensKpi">0</div>
@@ -1170,6 +1175,8 @@ export function renderDashboardHtml(): string {
         const actionBtn = isActive
           ? '<button class="danger" onclick="cancelTaskById(\\'' + esc(t.sessionId) + '\\')">Cancel</button>'
           : '<button class="ghost" onclick="openSession(\\'' + esc(t.sessionId) + '\\')">Inspect</button>';
+        const tps = t.lastTokensPerSec || t.avgTokensPerSec || 0;
+        const tpsHtml = tps > 0 ? '<span class="pill blue">' + tps.toFixed(1) + ' tok/s</span>' : '<span class="muted mono">—</span>';
         return '<tr>' +
           '<td class="mono">' + esc(t.sessionId) + '</td>' +
           '<td><strong>' + esc(t.agentName) + '</strong><br><span class="muted mono" style="font-size:11px;">' + esc(t.provider + "/" + t.model) + '</span></td>' +
@@ -1177,11 +1184,12 @@ export function renderDashboardHtml(): string {
           '<td><div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%"></div></div><span class="mono">' + t.currentStep + '/' + t.maxSteps + '</span></td>' +
           '<td class="mono" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;">' + esc(t.lastAction) + '</td>' +
           '<td class="mono">' + t.toolCallCount + ' tools · ' + fmtNum(t.usage?.totalTokens || 0) + ' tok</td>' +
+          '<td>' + tpsHtml + '</td>' +
           '<td class="mono">' + fmtMs(t.elapsedMs) + '</td>' +
           '<td style="text-align:right;">' + actionBtn + '</td>' +
         '</tr>';
       }).join("");
-      return '<div class="table-wrap"><table><thead><tr><th>Session</th><th>Agent / Model</th><th>Status</th><th>Step</th><th>Last Action</th><th>Usage</th><th>Elapsed</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+      return '<div class="table-wrap"><table><thead><tr><th>Session</th><th>Agent / Model</th><th>Status</th><th>Step</th><th>Last Action</th><th>Usage</th><th>Speed</th><th>Elapsed</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
     }
 
     async function loadTasks() {
@@ -1210,6 +1218,7 @@ export function renderDashboardHtml(): string {
         document.getElementById("activeCountPill").textContent = active.length + " active";
         document.getElementById("navActiveBadge").textContent = active.length;
         document.getElementById("topActiveKpi").textContent = runningCount + " / " + queuedCount;
+        document.getElementById("topTpsKpi").textContent = Number(d.aggregateTokensPerSec || 0).toFixed(1) + " tok/s";
         document.getElementById("lastPollTime").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       } catch {}
     }

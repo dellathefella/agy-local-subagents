@@ -15,6 +15,8 @@ export interface ChatCompletionResponse {
   };
   usage: TokenUsage;
   finishReason: string | null;
+  durationMs: number;
+  tokensPerSec: number;
 }
 
 /**
@@ -128,11 +130,13 @@ export async function callLocalChatCompletion(params: {
   const serializedBody = JSON.stringify(body);
   let response: Response | undefined;
   let lastError: Error | undefined;
+  let attemptStartedAt = Date.now();
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (signal?.aborted) {
       throw new Error("Task cancelled");
     }
+    attemptStartedAt = Date.now();
 
     const timeoutController = new AbortController();
     const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
@@ -217,8 +221,12 @@ export async function callLocalChatCompletion(params: {
         cached_tokens?: number;
       };
     };
+    timings?: {
+      predicted_per_second?: number;
+    };
   };
 
+  const durationMs = Math.max(1, Date.now() - attemptStartedAt);
   const choice = json.choices?.[0];
   if (!choice?.message) {
     throw new Error(
@@ -250,6 +258,14 @@ export async function callLocalChatCompletion(params: {
   const cacheReported = typeof rawCached === "number";
   const cachedTokens = cacheReported ? rawCached : 0;
 
+  const predictedTps = json.timings?.predicted_per_second;
+  const tokensPerSec =
+    typeof predictedTps === "number" && predictedTps > 0
+      ? Number(predictedTps.toFixed(1))
+      : completionTokens > 0
+        ? Number((completionTokens / (durationMs / 1000)).toFixed(1))
+        : 0;
+
   return {
     message: {
       role: "assistant",
@@ -265,6 +281,8 @@ export async function callLocalChatCompletion(params: {
       cacheReported,
     },
     finishReason: choice.finish_reason ?? null,
+    durationMs,
+    tokensPerSec,
   };
 }
 

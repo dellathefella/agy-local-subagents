@@ -78,10 +78,12 @@ async function main() {
     })
     .join(`${c.dim} · ${c.reset}`);
 
+  const aggTps = Number(data.aggregateTokensPerSec || 0);
   const headerParts = [
     `${c.cyan}${c.bold}⚡ local-subagents${c.reset}: ${c.green}${running} running${c.reset}`,
   ];
   if (queued > 0) headerParts.push(`${c.yellow}${queued} queued${c.reset}`);
+  if (aggTps > 0) headerParts.push(`${c.cyan}${aggTps.toFixed(1)} tok/s${c.reset}`);
   if (slotSummary) headerParts.push(slotSummary);
 
   const lines = [headerParts.join(`${c.dim} | ${c.reset}`)];
@@ -93,7 +95,9 @@ async function main() {
     const statusColor = t.status === "queued" ? c.yellow : t.doomLoopDetected ? c.red : c.green;
     const stepStr = `[${t.currentStep}/${t.maxSteps}]`;
     const action = (t.lastAction || "running").slice(0, 28);
-    const meta = `${t.toolCallCount}t · ${fmtTok(t.usage?.totalTokens)} tok · ${fmtMs(t.elapsedMs)}`;
+    const tps = t.lastTokensPerSec || t.avgTokensPerSec || 0;
+    const tpsPart = tps > 0 ? `${tps.toFixed(1)} tok/s · ` : "";
+    const meta = `${tpsPart}${t.toolCallCount}t · ${fmtTok(t.usage?.totalTokens)} tok · ${fmtMs(t.elapsedMs)}`;
     lines.push(
       `  ${c.dim}${branch}${c.reset} ${statusColor}${t.sessionId}${c.reset} ${c.bold}${stepStr}${c.reset} ${c.magenta}${action}${c.reset} ${c.dim}(${meta})${c.reset}`,
     );
