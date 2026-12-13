@@ -118,10 +118,9 @@ export async function runLocalSubagent(
 
   const modelSpec = options.modelOverride || agent.model || config.defaultModel;
   const resolvedModel = resolveModel(modelSpec, config);
-  const maxSteps = Math.max(
-    1,
-    options.maxStepsOverride ?? agent.maxSteps ?? config.defaultMaxSteps,
-  );
+  const requestedSteps =
+    options.maxStepsOverride ?? agent.maxSteps ?? config.defaultMaxSteps;
+  const maxSteps = Math.max(1, config.minMaxSteps ?? 0, requestedSteps);
   const timeoutMs =
     options.timeoutMs ?? resolvedModel.timeoutMs ?? config.defaultTimeoutMs;
   const temperature =

@@ -117,6 +117,7 @@ function mergeConfig(
     defaultModel: override.defaultModel ?? base.defaultModel,
     smallModel: override.smallModel ?? base.smallModel,
     defaultMaxSteps: override.defaultMaxSteps ?? base.defaultMaxSteps,
+    minMaxSteps: override.minMaxSteps ?? base.minMaxSteps,
     defaultTimeoutMs: override.defaultTimeoutMs ?? base.defaultTimeoutMs,
     defaultTemperature: override.defaultTemperature ?? base.defaultTemperature,
     maxTemperature: override.maxTemperature ?? base.maxTemperature,

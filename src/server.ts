@@ -182,7 +182,7 @@ export function createMcpServer(): McpServer {
         .min(1)
         .max(200)
         .optional()
-        .describe("Override the maximum number of tool-use reasoning steps."),
+        .describe("Optional. Omit to use the agent's configured step budget (default 60). Only set if you need more steps (up to 200)."),
       temperature: z
         .number()
         .min(0)
@@ -292,7 +292,13 @@ export function createMcpServer(): McpServer {
             prompt: z.string(),
             model: z.string().optional(),
             workingDir: z.string().optional(),
-            maxSteps: z.number().int().min(1).max(200).optional(),
+            maxSteps: z
+              .number()
+              .int()
+              .min(1)
+              .max(200)
+              .optional()
+              .describe("Optional. Omit to use the agent's configured step budget (default 60)."),
             noCache: z.boolean().optional(),
           }),
         )
@@ -399,6 +405,7 @@ export function createMcpServer(): McpServer {
       defaultModel: z.string().optional(),
       defaultProvider: z.string().optional(),
       defaultMaxSteps: z.number().int().min(1).max(200).optional(),
+      minMaxSteps: z.number().int().min(0).max(200).optional(),
       defaultTimeoutMs: z.number().int().min(5000).optional(),
       defaultTemperature: z.number().min(0).max(2).optional(),
       maxTemperature: z.number().min(0).max(2).optional(),
@@ -434,6 +441,8 @@ export function createMcpServer(): McpServer {
         patch.defaultProvider = args.defaultProvider;
       if (args.defaultMaxSteps !== undefined)
         patch.defaultMaxSteps = args.defaultMaxSteps;
+      if (args.minMaxSteps !== undefined)
+        patch.minMaxSteps = args.minMaxSteps;
       if (args.defaultTimeoutMs !== undefined)
         patch.defaultTimeoutMs = args.defaultTimeoutMs;
       if (args.defaultTemperature !== undefined)

@@ -71,6 +71,7 @@ export interface LocalSubagentsConfig {
   defaultModel: string;
   smallModel?: string;
   defaultMaxSteps: number;
+  minMaxSteps?: number;
   defaultTimeoutMs: number;
   defaultTemperature?: number;
   maxTemperature?: number;
