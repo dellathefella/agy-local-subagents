@@ -155,3 +155,24 @@ podman run --rm -i --network=host \
   -v "$HOME:$HOME:rw" \
   localhost/agy-local-subagents:latest serve
 ```
+
+## Antigravity Plugin & Live CLI Status Line
+
+Install the bundled `agy` plugin (`plugin.json`, `mcp_config.json`, `rules/AGENTS.md`, `skills/local-subagents/SKILL.md`) and live status-line monitor:
+
+```bash
+./deploy/install-agy-plugin.sh
+```
+
+Then add the `statusLine` block to `~/.gemini/antigravity-cli/settings.json` (or configure via `/statusline` in `agy`) to display a live, multi-line breakdown of active/queued local subagents directly inside the `agy` CLI:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "node ~/.config/agy-local-subagents/statusline.mjs",
+    "stack_with_default": true,
+    "enabled": true
+  }
+}
+```

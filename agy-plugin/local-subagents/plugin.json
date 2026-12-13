@@ -1,0 +1,11 @@
+{
+  "name": "local-subagents",
+  "author": {
+    "name": "Jacob Della"
+  },
+  "homepage": "https://github.com/dellathefella/agy-local-subagents",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dellathefella/agy-local-subagents"
+  }
+}
