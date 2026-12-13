@@ -18,11 +18,13 @@ import {
   listActiveTasks,
 } from "./registry.js";
 import { getModelSlotStats } from "./limiter.js";
+import { clearCache, getCacheStats } from "./cache.js";
 import { renderDashboardHtml } from "./ui.js";
 import type { DelegateResult } from "./types.js";
 
 function formatDelegateResult(res: DelegateResult): string {
   const flags = [
+    res.cached ? "CACHE HIT" : "",
     res.hitMaxSteps ? "hitMaxSteps" : "",
     res.doomLoopDetected ? "doomLoopDetected" : "",
     res.cancelled ? "cancelled" : "",
@@ -209,6 +211,14 @@ export function createMcpServer(): McpServer {
         .enum(["minimal", "low", "medium", "high", "xhigh"])
         .optional()
         .describe("Override reasoning_effort for thinking-capable local models."),
+      sharedContext: z
+        .string()
+        .optional()
+        .describe("Optional shared context prefix placed in the system prompt to maximize GPU KV prefix cache hits across related calls."),
+      noCache: z
+        .boolean()
+        .optional()
+        .describe("Set true to bypass the transparent read-only result cache and force a fresh run."),
     },
     async ({
       agent,
@@ -222,6 +232,8 @@ export function createMcpServer(): McpServer {
       maxTokens,
       contextLimit,
       reasoningEffort,
+      sharedContext,
+      noCache,
     }) => {
       try {
         const res = await runLocalSubagent({
@@ -236,6 +248,8 @@ export function createMcpServer(): McpServer {
           maxTokensOverride: maxTokens,
           contextLimitOverride: contextLimit,
           reasoningEffortOverride: reasoningEffort,
+          sharedContext,
+          noCache,
         });
         return {
           content: [{ type: "text", text: formatDelegateResult(res) }],
@@ -264,6 +278,12 @@ export function createMcpServer(): McpServer {
         .describe(
           "Default workspace directory for all tasks unless overridden per task.",
         ),
+      sharedContext: z
+        .string()
+        .optional()
+        .describe(
+          "Optional shared context injected identically into every parallel worker's system prompt to maximize GPU KV prefix cache hits.",
+        ),
       tasks: z
         .array(
           z.object({
@@ -273,13 +293,14 @@ export function createMcpServer(): McpServer {
             model: z.string().optional(),
             workingDir: z.string().optional(),
             maxSteps: z.number().int().min(1).max(50).optional(),
+            noCache: z.boolean().optional(),
           }),
         )
         .min(1)
         .max(64)
         .describe("List of independent subtasks to run concurrently."),
     },
-    async ({ workingDir, tasks }) => {
+    async ({ workingDir, sharedContext, tasks }) => {
       const settled = await Promise.allSettled(
         tasks.map((t) =>
           runLocalSubagent({
@@ -288,6 +309,8 @@ export function createMcpServer(): McpServer {
             workingDir: t.workingDir || workingDir || process.cwd(),
             modelOverride: t.model,
             maxStepsOverride: t.maxSteps,
+            sharedContext,
+            noCache: t.noCache,
           }),
         ),
       );
@@ -517,11 +540,19 @@ export function createMcpServer(): McpServer {
       limit: z.number().int().min(1).max(200).optional().default(60),
     },
     async ({ limit }) => {
+      const cfg = loadConfig(process.cwd());
       return {
         content: [
           {
             type: "text",
-            text: JSON.stringify(getHistoricalMetrics(limit), null, 2),
+            text: JSON.stringify(
+              {
+                ...getHistoricalMetrics(limit),
+                resultCache: getCacheStats(cfg.cache?.enabled !== false),
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
@@ -558,8 +589,21 @@ export async function startHttpServer(
         200,
         Math.max(1, Number(url.searchParams.get("limit") || 60)),
       );
+      const cfg = loadConfig(process.cwd());
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(getHistoricalMetrics(limit)));
+      res.end(
+        JSON.stringify({
+          ...getHistoricalMetrics(limit),
+          resultCache: getCacheStats(cfg.cache?.enabled !== false),
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === "/api/cache/clear" && req.method === "POST") {
+      const cleared = clearCache();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(cleared));
       return;
     }
 

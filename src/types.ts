@@ -32,6 +32,11 @@ export interface ConcurrencyConfig {
   queuePolicy?: "queue" | "reject";
 }
 
+export interface CacheConfig {
+  enabled: boolean;
+  ttlMs: number;
+}
+
 export interface ModelConfig {
   modelID?: string;
   name?: string;
@@ -75,6 +80,7 @@ export interface LocalSubagentsConfig {
   defaultReasoningEffort?: string;
   compaction: CompactionConfig;
   concurrency?: ConcurrencyConfig;
+  cache?: CacheConfig;
   providers: Record<string, ProviderConfig>;
   agents?: Record<
     string,
@@ -203,6 +209,8 @@ export interface DelegateOptions {
   maxTokensOverride?: number;
   contextLimitOverride?: number;
   reasoningEffortOverride?: string;
+  sharedContext?: string;
+  noCache?: boolean;
   timeoutMs?: number;
 }
 
@@ -217,6 +225,7 @@ export interface DelegateResult {
   hitMaxSteps: boolean;
   doomLoopDetected?: boolean;
   cancelled?: boolean;
+  cached?: boolean;
   toolCalls: ToolCallTrace[];
   usage: TokenUsage;
   durationMs: number;

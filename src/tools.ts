@@ -145,8 +145,10 @@ export const TOOL_SCHEMAS: Record<ToolName, OpenAIToolSchema> = {
 export function getEnabledToolSchemas(
   toolMap: Record<ToolName, boolean>,
 ): OpenAIToolSchema[] {
+  // Deterministic alphabetical ordering maximizes GPU KV prefix cache hits
   return (Object.entries(toolMap) as [ToolName, boolean][])
     .filter(([, enabled]) => enabled)
+    .sort(([a], [b]) => a.localeCompare(b))
     .map(([name]) => TOOL_SCHEMAS[name]);
 }
 

@@ -66,6 +66,10 @@ export function getDefaultConfig(): LocalSubagentsConfig {
       perModel: {},
       perProvider: {},
     },
+    cache: {
+      enabled: true,
+      ttlMs: 30 * 60 * 1000,
+    },
     providers: structuredClone(DEFAULT_PROVIDERS),
     agents: {},
     loadedOpenCodeConfigs: [],
@@ -146,6 +150,10 @@ function mergeConfig(
         ...(base.concurrency?.perProvider ?? {}),
         ...(override.concurrency?.perProvider ?? {}),
       },
+    },
+    cache: {
+      enabled: override.cache?.enabled ?? base.cache?.enabled ?? true,
+      ttlMs: override.cache?.ttlMs ?? base.cache?.ttlMs ?? 30 * 60 * 1000,
     },
     providers: mergeProviders(base.providers, override.providers),
     agents: {

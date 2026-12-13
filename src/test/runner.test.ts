@@ -12,6 +12,7 @@ import { stripJsonComments } from "../opencode.js";
 import { cancelTask, listActiveTasks } from "../registry.js";
 import { getHistoricalMetrics, loadSession, saveSession } from "../sessions.js";
 import { acquireModelSlot, getModelSlotStats } from "../limiter.js";
+import { getCacheStats } from "../cache.js";
 import { startHttpServer } from "../server.js";
 
 function makeTempDir(prefix: string): string {
@@ -753,4 +754,100 @@ test("enforces per-model concurrency caps with FIFO queueing and reject mode", a
   rel2();
   rel3();
   assert.equal(getModelSlotStats().length, 0);
+});
+
+test("transparently caches read-only subagent results and invalidates on workspace file changes", async () => {
+  const workspace = makeTempDir("agy-cache-ws-");
+  const sessionsDir = makeTempDir("agy-cache-sess-");
+  const cacheDir = makeTempDir("agy-cache-store-");
+  const targetFile = path.join(workspace, "app.ts");
+  fs.writeFileSync(targetFile, "export const v = 1;\n", "utf8");
+
+  let llmCalls = 0;
+  const server = http.createServer(async (req, res) => {
+    for await (const _ of req) {
+      // drain
+    }
+    llmCalls++;
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              role: "assistant",
+              content: `Review result #${llmCalls}`,
+            },
+          },
+        ],
+        usage: { prompt_tokens: 400, completion_tokens: 100, total_tokens: 500 },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+
+  const prevDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = workspace;
+
+  try {
+    fs.writeFileSync(
+      path.join(workspace, ".agy-local-agents.json"),
+      JSON.stringify({
+        defaultProvider: "mock",
+        defaultModel: "mock/reviewer-model",
+        providers: {
+          mock: {
+            baseURL: `http://127.0.0.1:${addr.port}/v1`,
+            defaultModel: "reviewer-model",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    // 1st call: miss -> hits LLM
+    const first = await runLocalSubagent(
+      { agentName: "reviewer", prompt: "Audit app.ts", workingDir: workspace },
+      sessionsDir,
+      cacheDir,
+    );
+    assert.equal(first.cached, false);
+    assert.equal(llmCalls, 1);
+
+    // 2nd identical call: transparent cache hit -> 0 LLM calls
+    const second = await runLocalSubagent(
+      { agentName: "reviewer", prompt: "Audit app.ts", workingDir: workspace },
+      sessionsDir,
+      cacheDir,
+    );
+    assert.equal(second.cached, true);
+    assert.equal(second.output, first.output);
+    assert.equal(llmCalls, 1);
+
+    const stats = getCacheStats(true, cacheDir);
+    assert.equal(stats.hits, 1);
+    assert.equal(stats.misses, 1);
+    assert.equal(stats.tokensSaved, 500);
+
+    // Modify workspace file -> fingerprint changes -> cache auto-invalidates
+    fs.writeFileSync(targetFile, "export const v = 2; // changed\n", "utf8");
+    const third = await runLocalSubagent(
+      { agentName: "reviewer", prompt: "Audit app.ts", workingDir: workspace },
+      sessionsDir,
+      cacheDir,
+    );
+    assert.equal(third.cached, false);
+    assert.equal(llmCalls, 2);
+  } finally {
+    if (prevDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevDir;
+    server.close();
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(sessionsDir, { recursive: true, force: true });
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
 });

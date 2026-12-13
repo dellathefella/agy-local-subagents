@@ -6,6 +6,13 @@ import { callLocalChatCompletion } from "./llm.js";
 import { createSessionId, loadSession, saveSession } from "./sessions.js";
 import { finishTask, registerTask, updateTask } from "./registry.js";
 import { acquireModelSlot } from "./limiter.js";
+import {
+  buildCacheKey,
+  computeWorkspaceFingerprint,
+  lookupCachedResult,
+  recordCacheMiss,
+  storeCachedResult,
+} from "./cache.js";
 import type {
   ChatMessage,
   DelegateOptions,
@@ -94,6 +101,7 @@ export function compactMessagesIfNeeded(
 export async function runLocalSubagent(
   options: DelegateOptions,
   sessionsDir?: string,
+  cacheDir?: string,
 ): Promise<DelegateResult> {
   const startedAt = Date.now();
   const workingDir = path.resolve(options.workingDir || process.cwd());
@@ -138,6 +146,37 @@ export async function runLocalSubagent(
     ? getEnabledToolSchemas(agent.tools)
     : [];
 
+  // Transparent read-only result caching: eligible when agent cannot mutate files/run bash
+  const isReadOnlyAgent =
+    !agent.tools.write && !agent.tools.edit && !agent.tools.bash;
+  const cacheEnabled =
+    config.cache?.enabled !== false &&
+    !options.noCache &&
+    !options.sessionId &&
+    isReadOnlyAgent;
+
+  let cacheKey: string | undefined;
+  let workspaceFingerprint: string | undefined;
+  if (cacheEnabled) {
+    workspaceFingerprint = computeWorkspaceFingerprint(workingDir);
+    cacheKey = buildCacheKey({
+      agentName: agent.name,
+      providerName: resolvedModel.providerName,
+      modelId: resolvedModel.modelId,
+      workingDir,
+      workspaceFingerprint,
+      prompt: options.prompt,
+      sharedContext: options.sharedContext,
+      temperature,
+      maxSteps,
+    });
+    const cached = lookupCachedResult(cacheKey, cacheDir);
+    if (cached) {
+      return cached;
+    }
+    recordCacheMiss(cacheDir);
+  }
+
   let session: SubagentSession;
   if (options.sessionId) {
     const existing = loadSession(options.sessionId, sessionsDir);
@@ -147,10 +186,16 @@ export async function runLocalSubagent(
     session = existing;
     session.messages.push({ role: "user", content: options.prompt });
   } else {
-    const systemPrompt = [
+    // Stable, byte-identical system prompt prefix (including optional sharedContext)
+    // maximizes GPU KV prefix cache hits across turns and parallel workers.
+    const systemParts = [
       agent.systemPrompt,
-      `\nWorkspace directory: ${workingDir}`,
-    ].join("\n");
+      `Workspace directory: ${workingDir}`,
+    ];
+    if (options.sharedContext?.trim()) {
+      systemParts.push(`Shared Context:\n${options.sharedContext.trim()}`);
+    }
+    const systemPrompt = systemParts.join("\n\n");
 
     const now = new Date().toISOString();
     session = {
@@ -480,7 +525,7 @@ export async function runLocalSubagent(
     releaseSlot?.();
   }
 
-  return {
+  const finalResult: DelegateResult = {
     sessionId: session.id,
     agentName: agent.name,
     model: resolvedModel.modelId,
@@ -491,8 +536,28 @@ export async function runLocalSubagent(
     hitMaxSteps,
     doomLoopDetected,
     cancelled,
+    cached: false,
     toolCalls: runTraces,
     usage: runUsage,
     durationMs: Date.now() - startedAt,
   };
+
+  if (
+    cacheEnabled &&
+    cacheKey &&
+    workspaceFingerprint &&
+    !cancelled &&
+    !hitMaxSteps &&
+    !doomLoopDetected
+  ) {
+    storeCachedResult(
+      cacheKey,
+      workspaceFingerprint,
+      finalResult,
+      config.cache?.ttlMs,
+      cacheDir,
+    );
+  }
+
+  return finalResult;
 }

@@ -403,16 +403,24 @@ export function renderDashboardHtml(): string {
           <div class="kpi-sub">KV prefix cache hits</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label">Overall Cache Hit Ratio</div>
+          <div class="kpi-label">KV Cache Hit Ratio</div>
           <div class="kpi-value" id="kpiCacheRatio" style="color:var(--accent);">0.0%</div>
           <div class="kpi-sub">cached / total prompt tokens</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">MCP Result Cache</div>
+          <div class="kpi-value" id="kpiResultCacheHits" style="color:var(--green);">0 hits</div>
+          <div class="kpi-sub" id="kpiResultCacheSub">0 tok saved · 0 entries</div>
         </div>
       </div>
 
       <div class="card">
         <h2>
           <span>Historical Token Usage &amp; Cache Hit Ratio (Recent Sessions)</span>
-          <button onclick="loadMetrics()">Refresh</button>
+          <span>
+            <button onclick="clearResultCache()" style="margin-right:6px;">Clear Result Cache</button>
+            <button onclick="loadMetrics()">Refresh</button>
+          </span>
         </h2>
         <div class="legend">
           <span><i class="swatch" style="background:#10b981;"></i>Cached Prompt</span>
@@ -641,6 +649,9 @@ export function renderDashboardHtml(): string {
       document.getElementById("kpiPromptComp").textContent = fmtNum(t.promptTokens) + " / " + fmtNum(t.completionTokens);
       document.getElementById("kpiCachedTokens").textContent = fmtNum(t.cachedTokens);
       document.getElementById("kpiCacheRatio").textContent = fmtPct(t.cacheHitRatio);
+      const rc = d.resultCache || {};
+      document.getElementById("kpiResultCacheHits").textContent = fmtNum(rc.hits) + " hits (" + fmtPct(rc.hitRatio) + ")";
+      document.getElementById("kpiResultCacheSub").textContent = fmtNum(rc.tokensSaved) + " tok saved · " + fmtNum(rc.entries) + " entries";
 
       // Render inline SVG stacked bar chart + cache hit % polyline
       const hist = d.history || [];
@@ -728,6 +739,15 @@ export function renderDashboardHtml(): string {
         }).join("");
         document.getElementById("metricsByModel").innerHTML =
           '<table><thead><tr><th>Model</th><th>Sessions</th><th>Prompt</th><th>Completion</th><th>Total</th><th>Cached</th><th>Cache Hit %</th></tr></thead><tbody>' + rows + '</tbody></table>';
+      }
+    }
+
+    async function clearResultCache() {
+      const r = await fetch("/api/cache/clear", { method: "POST" });
+      if (r.ok) {
+        const d = await r.json();
+        toast("Cleared " + (d.clearedEntries || 0) + " cached results");
+        loadMetrics();
       }
     }
 
