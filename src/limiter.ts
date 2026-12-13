@@ -3,8 +3,9 @@ import type { ConcurrencyConfig } from "./types.js";
 export interface ModelSlotStats {
   key: string;
   active: number;
-  limit: number;
+  limit: number | null;
   queued: number;
+  available: number | null;
 }
 
 interface Waiter {
@@ -185,13 +186,67 @@ export async function acquireModelSlot(params: {
   return release;
 }
 
-export function getModelSlotStats(): ModelSlotStats[] {
-  return Array.from(buckets.entries())
-    .map(([key, b]) => ({
+export function getSlotInfoForModel(
+  providerName: string,
+  modelKey: string,
+  modelId: string,
+  concurrency?: ConcurrencyConfig,
+): ModelSlotStats {
+  const { bucketKey, limit } = resolveConcurrencyLimit(
+    providerName,
+    modelKey,
+    modelId,
+    concurrency,
+  );
+  const bucket = buckets.get(bucketKey);
+  const active = bucket?.active ?? 0;
+  const queued = bucket?.queue.length ?? 0;
+  return {
+    key: bucketKey,
+    active,
+    limit: limit ?? null,
+    queued,
+    available: limit !== undefined ? Math.max(0, limit - active) : null,
+  };
+}
+
+export function getModelSlotStats(
+  concurrency?: ConcurrencyConfig,
+): ModelSlotStats[] {
+  const map = new Map<string, ModelSlotStats>();
+
+  // Include active/queued runtime buckets first
+  for (const [key, b] of buckets.entries()) {
+    map.set(key, {
       key,
       active: b.active,
       limit: b.limit,
       queued: b.queue.length,
-    }))
-    .sort((a, b) => b.active - a.active || b.queued - a.queued);
+      available: Math.max(0, b.limit - b.active),
+    });
+  }
+
+  // Also surface configured per-model / per-provider caps when idle so agents know capacity up front
+  if (concurrency?.perModel) {
+    for (const [pattern, lim] of Object.entries(concurrency.perModel)) {
+      if (typeof lim !== "number" || lim <= 0) continue;
+      // Avoid duplicating if a concrete active bucket already matches this pattern
+      const alreadyMatched = Array.from(map.keys()).some((k) =>
+        matchesPattern(k, pattern),
+      );
+      if (!alreadyMatched && !map.has(pattern)) {
+        map.set(pattern, {
+          key: pattern,
+          active: 0,
+          limit: lim,
+          queued: 0,
+          available: lim,
+        });
+      }
+    }
+  }
+
+  return Array.from(map.values()).sort(
+    (a, b) => b.active - a.active || b.queued - a.queued || a.key.localeCompare(b.key),
+  );
 }

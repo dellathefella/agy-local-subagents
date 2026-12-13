@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { loadConfig, redactConfig, saveConfigPatch } from "./config.js";
+import { loadConfig, redactConfig, resolveModel, saveConfigPatch } from "./config.js";
 import { discoverAgents } from "./agents.js";
 import { probeLocalModels } from "./llm.js";
 import { runLocalSubagent } from "./runner.js";
@@ -19,7 +19,7 @@ import {
   listActiveTasks,
   waitForTask,
 } from "./registry.js";
-import { getModelSlotStats } from "./limiter.js";
+import { getModelSlotStats, getSlotInfoForModel } from "./limiter.js";
 import { clearCache, getCacheStats } from "./cache.js";
 import { renderDashboardHtml } from "./ui.js";
 import type { DelegateResult } from "./types.js";
@@ -68,18 +68,33 @@ export function createMcpServer(): McpServer {
       const cwd = workingDir || process.cwd();
       const config = loadConfig(cwd);
       const agents = Array.from(discoverAgents(config, cwd).values()).map(
-        (a) => ({
-          name: a.name,
-          description: a.description,
-          mode: a.mode,
-          model: a.model,
-          maxSteps: a.maxSteps,
-          tools: Object.entries(a.tools)
-            .filter(([, enabled]) => enabled)
-            .map(([name]) => name),
-          source: a.source,
-          sourcePath: a.sourcePath,
-        }),
+        (a) => {
+          let slots = null;
+          try {
+            const rm = resolveModel(a.model, config);
+            slots = getSlotInfoForModel(
+              rm.providerName,
+              rm.modelKey,
+              rm.modelId,
+              config.concurrency,
+            );
+          } catch {
+            slots = null;
+          }
+          return {
+            name: a.name,
+            description: a.description,
+            mode: a.mode,
+            model: a.model,
+            maxSteps: a.maxSteps,
+            slots,
+            tools: Object.entries(a.tools)
+              .filter(([, enabled]) => enabled)
+              .map(([name]) => name),
+            source: a.source,
+            sourcePath: a.sourcePath,
+          };
+        },
       );
 
       return {
@@ -92,6 +107,7 @@ export function createMcpServer(): McpServer {
                 defaultModel: config.defaultModel,
                 smallModel: config.smallModel,
                 loadedOpenCodeConfigs: config.loadedOpenCodeConfigs ?? [],
+                slots: getModelSlotStats(config.concurrency),
                 agents,
               },
               null,
@@ -129,9 +145,22 @@ export function createMcpServer(): McpServer {
       const results = await Promise.all(
         entries.map(async ([name, cfg]) => {
           const probe = await probeLocalModels(name, cfg.baseURL, cfg.apiKey);
+          const modelList = Array.from(
+            new Set([
+              ...probe.models,
+              ...(cfg.models ? Object.keys(cfg.models) : []),
+            ]),
+          );
+          const modelSlots = Object.fromEntries(
+            modelList.map((m) => {
+              const id = cfg.models?.[m]?.modelID || m;
+              return [m, getSlotInfoForModel(name, m, id, config.concurrency)];
+            }),
+          );
           return {
             ...probe,
             configuredModels: cfg.models ? Object.keys(cfg.models) : [],
+            modelSlots,
           };
         }),
       );
@@ -684,6 +713,7 @@ export function createMcpServer(): McpServer {
         .describe("Include recently completed/cancelled/failed tasks (default: true)."),
     },
     async ({ includeRecent }) => {
+      const cfg = loadConfig(process.cwd());
       return {
         content: [
           {
@@ -691,7 +721,7 @@ export function createMcpServer(): McpServer {
             text: JSON.stringify(
               {
                 ...listActiveTasks(includeRecent),
-                slots: getModelSlotStats(),
+                slots: getModelSlotStats(cfg.concurrency),
               },
               null,
               2,
@@ -1005,12 +1035,13 @@ export async function startHttpServer(
 
     if (url.pathname === "/tasks" && req.method === "GET") {
       const includeRecent = url.searchParams.get("recent") !== "false";
+      const cfg = loadConfig(process.cwd());
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify(
           {
             ...listActiveTasks(includeRecent),
-            slots: getModelSlotStats(),
+            slots: getModelSlotStats(cfg.concurrency),
           },
           null,
           2,
