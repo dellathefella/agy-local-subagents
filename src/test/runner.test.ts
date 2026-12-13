@@ -1234,3 +1234,26 @@ test("auto-detaches synchronous delegate_task into background when syncTimeoutSe
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 });
+
+test("edit tool matches LF oldString against CRLF files and preserves CRLF line endings", async () => {
+  const dir = makeTempDir("agy-crlf-");
+  try {
+    const ps1 = path.join(dir, "install.ps1");
+    fs.writeFileSync(ps1, "line1\r\nline2\r\nline3\r\n", "utf8");
+
+    const res = await executeWorkspaceTool(
+      "edit",
+      {
+        filePath: "install.ps1",
+        oldString: "line1\nline2",
+        newString: "line1\nline2_updated",
+      },
+      dir,
+    );
+    assert.equal(res.isError, false);
+    const updated = fs.readFileSync(ps1, "utf8");
+    assert.equal(updated, "line1\r\nline2_updated\r\nline3\r\n");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -262,7 +262,11 @@ export async function executeWorkspaceTool(
           return { output: "Error: oldString must be non-empty", isError: true };
         }
         const raw = fs.readFileSync(filePath, "utf8");
-        const occurrences = raw.split(oldString).length - 1;
+        const usesCrlf = raw.includes("\r\n");
+        const normRaw = usesCrlf ? raw.replace(/\r\n/g, "\n") : raw;
+        const normOld = oldString.replace(/\r\n/g, "\n");
+        const normNew = newString.replace(/\r\n/g, "\n");
+        const occurrences = normRaw.split(normOld).length - 1;
         if (occurrences === 0) {
           return { output: `Error: oldString not found in ${args.filePath}`, isError: true };
         }
@@ -272,10 +276,13 @@ export async function executeWorkspaceTool(
             isError: true,
           };
         }
-        const updated = replaceAll
-          ? raw.split(oldString).join(newString)
-          : raw.replace(oldString, newString);
-        fs.writeFileSync(filePath, updated, "utf8");
+        const updatedNorm = replaceAll
+          ? normRaw.split(normOld).join(normNew)
+          : normRaw.replace(normOld, normNew);
+        const finalContent = usesCrlf
+          ? updatedNorm.replace(/\n/g, "\r\n")
+          : updatedNorm;
+        fs.writeFileSync(filePath, finalContent, "utf8");
         return {
           output: `Updated ${path.relative(workingDir, filePath)} (${replaceAll ? occurrences : 1} replacement${occurrences > 1 && replaceAll ? "s" : ""})`,
           isError: false,
