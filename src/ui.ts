@@ -509,56 +509,192 @@ export function renderDashboardHtml(): string {
     .session-item.selected { border-color: var(--accent); background: rgba(56, 189, 248, 0.08); }
 
     .msg {
-      padding: 12px 14px;
-      border-radius: 10px;
-      margin-bottom: 10px;
+      padding: 14px 16px;
+      border-radius: 11px;
+      margin-bottom: 12px;
       border: 1px solid var(--border);
-      background: rgba(6, 9, 18, 0.68);
+      background: rgba(10, 15, 28, 0.72);
+    }
+    .msg.role-user {
+      background: linear-gradient(180deg, rgba(56, 189, 248, 0.08), rgba(10, 15, 28, 0.78));
+      border-color: rgba(56, 189, 248, 0.24);
+    }
+    .msg.role-assistant {
+      background: rgba(15, 22, 38, 0.82);
+      border-color: rgba(148, 163, 184, 0.16);
+    }
+    .msg.role-tool {
+      padding: 0;
+      background: transparent;
+      border: none;
+      margin-bottom: 8px;
     }
     .msg-role {
-      font-size: 10.5px;
+      font-size: 11px;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.06em;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
       font-family: var(--mono);
       display: flex;
+      align-items: center;
       justify-content: space-between;
+      gap: 8px;
     }
     .msg-role.system { color: var(--purple); }
     .msg-role.user { color: var(--accent); }
     .msg-role.assistant { color: var(--green); }
     .msg-role.tool { color: var(--amber); }
 
-    details.thinking-box {
-      margin: 6px 0 10px;
-      border: 1px solid rgba(167, 139, 250, 0.3);
+    .md-body {
+      font-family: var(--sans);
+      font-size: 13.5px;
+      line-height: 1.65;
+      color: var(--text);
+      word-break: break-word;
+    }
+    .md-body p { margin: 0 0 10px; }
+    .md-body p:last-child { margin-bottom: 0; }
+    .md-body h1, .md-body h2, .md-body h3 {
+      margin: 12px 0 6px;
+      font-size: 14px;
+      color: #fff;
+      text-transform: none;
+      letter-spacing: 0;
+    }
+    .md-body ul { margin: 6px 0 10px 18px; padding: 0; }
+    .md-body li { margin-bottom: 4px; }
+    .md-body code {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: rgba(56, 189, 248, 0.1);
+      color: #bae6fd;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .md-body pre.code-block {
+      margin: 8px 0;
+      padding: 11px 13px;
       border-radius: 8px;
-      background: rgba(167, 139, 250, 0.06);
+      background: rgba(4, 7, 15, 0.92);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.5;
+      color: #e2e8f0;
+      overflow-x: auto;
+      max-height: 360px;
+    }
+
+    details.sys-box {
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: rgba(10, 15, 28, 0.55);
       overflow: hidden;
     }
-    details.thinking-box summary {
+    details.sys-box summary {
       cursor: pointer;
-      padding: 7px 11px;
+      padding: 8px 13px;
       font-size: 11.5px;
       font-weight: 600;
       font-family: var(--mono);
-      color: #c4b5fd;
+      color: var(--muted);
       display: flex;
       align-items: center;
       justify-content: space-between;
       user-select: none;
     }
-    details.thinking-box summary:hover {
-      background: rgba(167, 139, 250, 0.12);
-    }
-    details.thinking-box pre {
+    details.sys-box summary:hover { color: var(--text); background: rgba(148, 163, 184, 0.06); }
+    details.sys-box pre {
       border: none;
-      border-top: 1px solid rgba(167, 139, 250, 0.18);
+      border-top: 1px solid var(--border);
       border-radius: 0;
+      max-height: 260px;
+      background: rgba(6, 9, 18, 0.7);
+    }
+
+    details.thinking-box {
+      margin: 4px 0 12px;
+      border: 1px solid rgba(167, 139, 250, 0.26);
+      border-left: 3px solid #a78bfa;
+      border-radius: 8px;
+      background: rgba(139, 92, 246, 0.05);
+      overflow: hidden;
+    }
+    details.thinking-box summary {
+      cursor: pointer;
+      padding: 8px 13px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #c4b5fd;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+      list-style: none;
+    }
+    details.thinking-box summary::-webkit-details-marker { display: none; }
+    details.thinking-box summary::before {
+      content: "▸";
+      margin-right: 8px;
+      color: #a78bfa;
+      transition: transform 0.15s ease;
+      display: inline-block;
+    }
+    details.thinking-box[open] summary::before { transform: rotate(90deg); }
+    details.thinking-box summary:hover { background: rgba(139, 92, 246, 0.1); }
+    .thinking-content {
+      padding: 12px 15px;
+      border-top: 1px solid rgba(167, 139, 250, 0.16);
       background: rgba(6, 9, 18, 0.55);
-      color: #ddd6fe;
-      max-height: 360px;
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.7;
+      color: #cbd5e1;
+      max-height: 440px;
+      overflow-y: auto;
+    }
+    .thinking-content p { margin: 0 0 10px; }
+    .thinking-content p:last-child { margin-bottom: 0; }
+
+    .tool-calls-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    details.tool-card {
+      border: 1px solid rgba(245, 158, 11, 0.25);
+      border-left: 3px solid var(--amber);
+      border-radius: 8px;
+      background: rgba(245, 158, 11, 0.04);
+      overflow: hidden;
+    }
+    details.tool-card.tool-output {
+      border-color: rgba(148, 163, 184, 0.18);
+      border-left-color: #64748b;
+      background: rgba(6, 9, 18, 0.48);
+    }
+    details.tool-card summary {
+      cursor: pointer;
+      padding: 7px 12px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--text-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      user-select: none;
+    }
+    details.tool-card summary:hover { background: rgba(255, 255, 255, 0.03); }
+    details.tool-card pre {
+      border: none;
+      border-top: 1px solid var(--border);
+      border-radius: 0;
+      max-height: 300px;
+      background: rgba(4, 7, 15, 0.85);
     }
 
     pre {
@@ -1286,6 +1422,49 @@ export function renderDashboardHtml(): string {
       ).join("");
     }
 
+    function renderProse(text) {
+      if (!text) return "";
+      const fences = [];
+      let safe = esc(text).replace(/\`\`\`([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)\`\`\`/g, (_m, _lang, code) => {
+        const idx = fences.length;
+        fences.push('<pre class="code-block">' + code.trimEnd() + '</pre>');
+        return "@@FENCE_" + idx + "@@";
+      });
+
+      const blocks = safe.split(/\\n\\s*\\n/).map((blk) => {
+        const trimmed = blk.trim();
+        if (!trimmed) return "";
+        if (/^@@FENCE_\\d+@@$/.test(trimmed)) return trimmed;
+        const lines = trimmed.split("\\n");
+        if (lines.every((l) => /^\\s*[-*]\\s+/.test(l))) {
+          return "<ul>" + lines.map((l) => "<li>" + formatInline(l.replace(/^\\s*[-*]\\s+/, "")) + "</li>").join("") + "</ul>";
+        }
+        if (/^#{1,3}\\s+/.test(trimmed) && lines.length === 1) {
+          return "<h3>" + formatInline(trimmed.replace(/^#{1,3}\\s+/, "")) + "</h3>";
+        }
+        return "<p>" + lines.map(formatInline).join("<br>") + "</p>";
+      }).join("");
+
+      return blocks.replace(/@@FENCE_(\\d+)@@/g, (_m, i) => fences[Number(i)] || "");
+    }
+
+    function formatInline(line) {
+      return line
+        .replace(/\`([^\`]+)\`/g, "<code>$1</code>")
+        .replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
+    }
+
+    function summarizeToolArgs(rawArgs) {
+      try {
+        const obj = typeof rawArgs === "string" ? JSON.parse(rawArgs) : rawArgs;
+        if (!obj || typeof obj !== "object") return "";
+        const pick = obj.filePath || obj.command || obj.pattern || obj.path || "";
+        return String(pick).slice(0, 72);
+      } catch {
+        return "";
+      }
+    }
+
     async function inspectSession(id) {
       selectedSessionId = id;
       loadSessions();
@@ -1301,23 +1480,54 @@ export function renderDashboardHtml(): string {
 
       const cached = s.usage?.cachedTokens || 0;
       const hitPct = s.usage?.promptTokens ? ((cached / s.usage.promptTokens) * 100).toFixed(1) + "%" : "0.0%";
-      const metaBar = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">' +
+      const metaBar = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">' +
         '<span class="pill blue">' + fmtNum(s.usage?.totalTokens || 0) + ' total tok</span>' +
         '<span class="pill green">' + fmtNum(cached) + ' cached (' + hitPct + ')</span>' +
         '<span class="pill">' + (s.traces?.length || 0) + ' tool calls</span>' +
-        (hasThinking ? '<span class="pill purple">thinking traces captured</span>' : '') +
+        (hasThinking ? '<span class="pill purple">✦ thinking traces</span>' : '') +
       '</div>';
 
       const msgs = (s.messages || []).map((m) => {
+        if (m.role === "system") {
+          const estTok = Math.ceil((m.content || "").length / 4);
+          return '<details class="sys-box"><summary><span>SYSTEM PROMPT</span><span class="muted">~' + fmtNum(estTok) + ' tok (click to inspect)</span></summary><pre>' + esc(m.content || "") + '</pre></details>';
+        }
+
+        if (m.role === "tool") {
+          const out = m.content || "";
+          const lines = out.split("\\n").length;
+          const preview = out.split("\\n")[0].slice(0, 80);
+          return '<div class="msg role-tool"><details class="tool-card tool-output"><summary>' +
+            '<span><span class="pill" style="margin-right:8px;">output</span><strong>' + esc(m.name || "tool") + '</strong> <span class="muted" style="margin-left:6px;">' + esc(preview) + '</span></span>' +
+            '<span class="muted">' + lines + ' lines</span>' +
+          '</summary><pre>' + esc(out) + '</pre></details></div>';
+        }
+
         const thinkingHtml = m.reasoning
-          ? '<details class="thinking-box"><summary><span>✦ Thinking Trace</span><span class="muted">~' + Math.ceil(m.reasoning.length / 4) + ' tok (' + m.reasoning.length.toLocaleString() + ' chars)</span></summary><pre>' + esc(m.reasoning) + '</pre></details>'
+          ? '<details class="thinking-box"><summary><span>✦ Thinking Trace</span><span class="pill purple">~' + fmtNum(Math.ceil(m.reasoning.length / 4)) + ' tok</span></summary><div class="thinking-content">' + renderProse(m.reasoning) + '</div></details>'
           : "";
-        const tc = m.tool_calls ? (m.content ? "\\n\\n" : "") + "[tool_calls]\\n" + JSON.stringify(m.tool_calls, null, 2) : "";
-        const bodyText = (m.content || "") + tc;
-        return '<div class="msg">' +
-          '<div class="msg-role ' + esc(m.role) + '"><span>' + esc(m.role) + (m.name ? " · " + esc(m.name) : "") + '</span></div>' +
+
+        const contentHtml = m.content
+          ? '<div class="md-body">' + renderProse(m.content) + '</div>'
+          : "";
+
+        const toolCallsHtml = (m.tool_calls && m.tool_calls.length)
+          ? '<div class="tool-calls-wrap">' + m.tool_calls.map((tc) => {
+              let prettyArgs = tc.function?.arguments || "";
+              try { prettyArgs = JSON.stringify(JSON.parse(prettyArgs), null, 2); } catch {}
+              const summary = summarizeToolArgs(tc.function?.arguments);
+              return '<details class="tool-card"><summary>' +
+                '<span><span class="pill amber" style="margin-right:8px;">call</span><strong>' + esc(tc.function?.name || "tool") + '</strong>' + (summary ? ' <span class="muted" style="margin-left:6px;">' + esc(summary) + '</span>' : '') + '</span>' +
+                '<span class="muted">args</span>' +
+              '</summary><pre>' + esc(prettyArgs) + '</pre></details>';
+            }).join("") + '</div>'
+          : "";
+
+        return '<div class="msg role-' + esc(m.role) + '">' +
+          '<div class="msg-role ' + esc(m.role) + '"><span>' + (m.role === "assistant" ? "◆ assistant" : "● user") + '</span></div>' +
           thinkingHtml +
-          (bodyText ? '<pre style="border:none;padding:0;background:transparent;max-height:320px;">' + esc(bodyText) + '</pre>' : '') +
+          contentHtml +
+          toolCallsHtml +
         '</div>';
       }).join("");
       document.getElementById("sessionDetail").innerHTML = metaBar + (msgs || '<div class="empty-state">Empty session</div>');
