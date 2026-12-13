@@ -4,7 +4,12 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { compactMessagesIfNeeded, runLocalSubagent } from "../runner.js";
+import {
+  compactMessagesIfNeeded,
+  compactMessagesSmart,
+  pruneOldToolOutputs,
+  runLocalSubagent,
+} from "../runner.js";
 import { executeWorkspaceTool } from "../tools.js";
 import { discoverAgents } from "../agents.js";
 import { loadConfig, resolveModel, saveConfigPatch } from "../config.js";
@@ -954,4 +959,55 @@ test("retries transient socket resets and HTTP 503 responses automatically", asy
     fs.rmSync(workspace, { recursive: true, force: true });
     fs.rmSync(sessionsDir, { recursive: true, force: true });
   }
+});
+
+test("2-stage compaction prunes old tool outputs first and summarizes middle turns when still over budget", async () => {
+  const bigToolOut = "line of output\n".repeat(400); // ~6000 chars
+  const recentFiller = "recent context detail ".repeat(500); // ~11k chars (~2750 tok)
+  const msgs = [
+    { role: "system" as const, content: "sys" },
+    { role: "user" as const, content: "goal" },
+    { role: "assistant" as const, content: "reading file" },
+    { role: "tool" as const, name: "read", tool_call_id: "1", content: bigToolOut },
+    { role: "assistant" as const, content: "found bug in auth.ts:42" },
+    { role: "user" as const, content: "keep going" },
+    { role: "assistant" as const, content: recentFiller },
+    { role: "user" as const, content: "checking tests" },
+    { role: "assistant" as const, content: "almost done" },
+    { role: "user" as const, content: "latest" },
+  ];
+
+  // Stage 1 alone should shrink the old tool output outside the protected tail
+  const stage1 = pruneOldToolOutputs(msgs, 2048);
+  assert.equal(stage1.prunedCount, 1);
+  assert.match(stage1.messages[3].content ?? "", /^\[pruned old read output:/);
+  assert.equal(stage1.messages[4].content, "found bug in auth.ts:42");
+
+  // Stage 2: when still over budget, summarize is invoked and <compaction_summary> is inserted
+  const huge = "important finding ".repeat(2000);
+  const oversized = [
+    { role: "system" as const, content: "sys" },
+    { role: "user" as const, content: "goal" },
+    { role: "assistant" as const, content: huge },
+    { role: "user" as const, content: huge },
+    { role: "assistant" as const, content: "recent assistant" },
+    { role: "user" as const, content: "latest" },
+  ];
+  let summarized = false;
+  const compacted = await compactMessagesSmart({
+    messages: oversized,
+    contextLimit: 10000,
+    compaction: { auto: true, keep: { tokens: 2048 }, buffer: 2000 },
+    summarize: async () => {
+      summarized = true;
+      return "Modified auth.ts:42, all tests pass.";
+    },
+  });
+  assert.equal(summarized, true);
+  assert.ok(
+    compacted.some((m) => (m.content ?? "").includes("<compaction_summary>")),
+  );
+  assert.ok(
+    compacted.some((m) => (m.content ?? "").includes("Modified auth.ts:42")),
+  );
 });

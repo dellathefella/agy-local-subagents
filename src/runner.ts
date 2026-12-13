@@ -52,26 +52,70 @@ function estimateMessageTokens(msg: ChatMessage): number {
   return Math.ceil((contentLen + toolLen) / 4) + 8;
 }
 
-/**
- * OpenCode-style context compaction: if estimated context exceeds
- * (contextLimit - compaction.buffer), preserves the system prompt, the initial
- * user prompt, and the newest messages fitting within `compaction.keep.tokens`,
- * pruning older middle turns so the local model never overflows.
- */
-export function compactMessagesIfNeeded(
-  messages: ChatMessage[],
-  contextLimit: number | undefined,
-  compaction: { auto: boolean; keep: { tokens: number }; buffer: number },
-): ChatMessage[] {
-  if (!compaction.auto || !contextLimit || contextLimit <= 0) return messages;
-  const threshold = Math.max(4096, contextLimit - compaction.buffer);
-  const totalEst = messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
-  if (totalEst <= threshold || messages.length <= 4) return messages;
+function estimateTotalTokens(messages: ChatMessage[]): number {
+  return messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+}
 
-  const head = messages.slice(0, 2); // system + original user prompt
+/**
+ * Stage 1 (zero LLM cost): Shrinks bulky old `tool` outputs outside the
+ * protected recent `keep.tokens` tail into compact 1-line stubs while keeping
+ * assistant reasoning and recent tool outputs intact.
+ */
+export function pruneOldToolOutputs(
+  messages: ChatMessage[],
+  keepTokens: number,
+  minCharsToPrune = 600,
+): { messages: ChatMessage[]; prunedCount: number } {
+  if (messages.length <= 6) return { messages, prunedCount: 0 };
+
+  const keepBudget = Math.max(2048, keepTokens);
+  let tailTokens = 0;
+  let protectedStart = messages.length - 1;
+  for (let i = messages.length - 1; i >= 2; i--) {
+    const t = estimateMessageTokens(messages[i]);
+    if (messages.length - i > 4 && tailTokens + t > keepBudget) {
+      protectedStart = i + 1;
+      break;
+    }
+    tailTokens += t;
+    protectedStart = i;
+  }
+
+  let prunedCount = 0;
+  const next = messages.map((msg, idx) => {
+    if (
+      idx >= 2 &&
+      idx < protectedStart &&
+      msg.role === "tool" &&
+      msg.content &&
+      msg.content.length > minCharsToPrune &&
+      !msg.content.startsWith("[pruned old ")
+    ) {
+      prunedCount++;
+      const lines = msg.content.split(/\r?\n/);
+      const firstLine = (lines[0] || "").trim().slice(0, 120);
+      return {
+        ...msg,
+        content: `[pruned old ${msg.name || "tool"} output: ${lines.length} lines, ${msg.content.length} chars — ${firstLine}]`,
+      };
+    }
+    return msg;
+  });
+
+  return { messages: next, prunedCount };
+}
+
+/**
+ * Splits messages into [head (system + initial user), middle (to compact), tail (protected recent)].
+ */
+function splitForCompaction(
+  messages: ChatMessage[],
+  keepTokens: number,
+): { head: ChatMessage[]; middle: ChatMessage[]; tail: ChatMessage[] } {
+  const head = messages.slice(0, 2);
   const tail: ChatMessage[] = [];
   let keptTokens = 0;
-  const keepBudget = Math.max(2048, compaction.keep.tokens);
+  const keepBudget = Math.max(2048, keepTokens);
 
   for (let i = messages.length - 1; i >= 2; i--) {
     const tokens = estimateMessageTokens(messages[i]);
@@ -80,22 +124,133 @@ export function compactMessagesIfNeeded(
     keptTokens += tokens;
   }
 
-  // Ensure we don't start the kept tail with an orphaned "tool" message
+  // Never start the kept tail with an orphaned "tool" message
   while (tail.length > 0 && tail[0].role === "tool") {
     tail.shift();
   }
 
-  const droppedCount = messages.length - head.length - tail.length;
-  if (droppedCount <= 0) return messages;
+  const middleEnd = Math.max(head.length, messages.length - tail.length);
+  const middle = messages.slice(head.length, middleEnd);
+  return { head, middle, tail };
+}
+
+/**
+ * Synchronous 2-stage compaction fallback (used directly in unit tests or when
+ * LLM summarization is unavailable): runs Stage 1 tool-output pruning first,
+ * then falls back to hard-pruning the middle turns if still over budget.
+ */
+export function compactMessagesIfNeeded(
+  messages: ChatMessage[],
+  contextLimit: number | undefined,
+  compaction: { auto: boolean; keep: { tokens: number }; buffer: number },
+  observedTokens?: number,
+): ChatMessage[] {
+  if (!compaction.auto || !contextLimit || contextLimit <= 0) return messages;
+  const threshold = Math.max(4096, contextLimit - compaction.buffer);
+  const currentTokens = Math.max(
+    estimateTotalTokens(messages),
+    observedTokens ?? 0,
+  );
+  if (currentTokens <= threshold || messages.length <= 4) return messages;
+
+  // Stage 1: prune bulky old tool outputs first (zero LLM cost)
+  const { messages: afterStage1, prunedCount } = pruneOldToolOutputs(
+    messages,
+    compaction.keep.tokens,
+  );
+  if (prunedCount > 0 && estimateTotalTokens(afterStage1) <= threshold) {
+    return afterStage1;
+  }
+
+  // Stage 2 fallback: drop middle turns with a compaction marker
+  const { head, middle, tail } = splitForCompaction(
+    afterStage1,
+    compaction.keep.tokens,
+  );
+  if (middle.length === 0) return afterStage1;
 
   return [
     ...head,
     {
       role: "user",
-      content: `[Context compacted: ${droppedCount} earlier intermediate messages/tool outputs were pruned to stay within the ${contextLimit}-token context limit. Continue from the remaining recent context.]`,
+      content: `[Context compacted: ${middle.length} earlier intermediate messages/tool outputs were pruned to stay within the ${contextLimit}-token context limit. Continue from the remaining recent context.]`,
     },
     ...tail,
   ];
+}
+
+/**
+ * Full async 2-stage OpenCode-style compaction:
+ *   Stage 1: Prune bulky old tool outputs (0 extra LLM calls).
+ *   Stage 2: If still over (contextLimit - buffer), run one focused LLM
+ *            summarization call to condense the middle turns into a structured
+ *            <compaction_summary> preserving files, findings, and next steps.
+ */
+export async function compactMessagesSmart(params: {
+  messages: ChatMessage[];
+  contextLimit: number | undefined;
+  compaction: { auto: boolean; keep: { tokens: number }; buffer: number };
+  observedTokens?: number;
+  summarize: (middleTranscript: string) => Promise<string | null>;
+  onStage?: (stage: "stage1-prune" | "stage2-summarize") => void;
+}): Promise<ChatMessage[]> {
+  const { messages, contextLimit, compaction, observedTokens, summarize, onStage } =
+    params;
+  if (!compaction.auto || !contextLimit || contextLimit <= 0) return messages;
+  const threshold = Math.max(4096, contextLimit - compaction.buffer);
+  const currentTokens = Math.max(
+    estimateTotalTokens(messages),
+    observedTokens ?? 0,
+  );
+  if (currentTokens <= threshold || messages.length <= 4) return messages;
+
+  // Stage 1: zero-cost old tool output pruning
+  const { messages: afterStage1, prunedCount } = pruneOldToolOutputs(
+    messages,
+    compaction.keep.tokens,
+  );
+  if (prunedCount > 0) {
+    onStage?.("stage1-prune");
+    if (estimateTotalTokens(afterStage1) <= threshold) {
+      return afterStage1;
+    }
+  }
+
+  // Stage 2: structured LLM rolling summary of middle turns
+  const { head, middle, tail } = splitForCompaction(
+    afterStage1,
+    compaction.keep.tokens,
+  );
+  if (middle.length === 0) return afterStage1;
+
+  onStage?.("stage2-summarize");
+  const transcript = middle
+    .map((m) => {
+      const tag = m.name ? `${m.role}(${m.name})` : m.role;
+      const body = (m.content || "").slice(0, 2000);
+      const tcs = m.tool_calls
+        ? ` [called: ${m.tool_calls.map((tc) => tc.function.name).join(", ")}]`
+        : "";
+      return `[${tag}]${tcs}: ${body}`;
+    })
+    .join("\n")
+    .slice(0, 48_000);
+
+  let summaryText: string | null = null;
+  try {
+    summaryText = await summarize(transcript);
+  } catch {
+    summaryText = null;
+  }
+
+  const compactionMsg: ChatMessage = {
+    role: "user",
+    content: summaryText
+      ? `<compaction_summary>\n${summaryText.trim()}\n</compaction_summary>\n(${middle.length} earlier messages compacted to stay within the ${contextLimit}-token context limit. Continue from this summary and the recent messages below.)`
+      : `[Context compacted: ${middle.length} earlier intermediate messages/tool outputs were pruned to stay within the ${contextLimit}-token context limit. Continue from the remaining recent context.]`,
+  };
+
+  return [...head, compactionMsg, ...tail];
 }
 
 export async function runLocalSubagent(
@@ -296,6 +451,9 @@ export async function runLocalSubagent(
   };
 
   let releaseSlot: (() => void) | undefined;
+  let lastObservedPromptTokens = 0;
+  let lastObservedMsgCount = 0;
+
   try {
     releaseSlot = await acquireModelSlot({
       sessionId: session.id,
@@ -321,11 +479,55 @@ export async function runLocalSubagent(
       }
 
       stepsUsed = step;
-      session.messages = compactMessagesIfNeeded(
-        session.messages,
+
+      // Real token trigger: prior actual promptTokens + estimated delta of newly added messages
+      const deltaTokens =
+        lastObservedPromptTokens > 0
+          ? estimateTotalTokens(session.messages.slice(lastObservedMsgCount))
+          : 0;
+      const observedTokens =
+        lastObservedPromptTokens > 0
+          ? lastObservedPromptTokens + deltaTokens
+          : undefined;
+
+      session.messages = await compactMessagesSmart({
+        messages: session.messages,
         contextLimit,
-        config.compaction,
-      );
+        compaction: config.compaction,
+        observedTokens,
+        onStage: (stage) => {
+          updateTask(session.id, { lastAction: `compacting:${stage}` });
+        },
+        summarize: async (transcript) => {
+          const sumModel = (() => {
+            if (config.smallModel) {
+              try {
+                return resolveModel(config.smallModel, config);
+              } catch {
+                return resolvedModel;
+              }
+            }
+            return resolvedModel;
+          })();
+          const res = await callLocalChatCompletion({
+            model: sumModel,
+            messages: [
+              {
+                role: "system",
+                content:
+                  "You are a precise technical context compactor. Condense the earlier agent trajectory into a concise, structured summary preserving: (1) Objective & constraints, (2) Files read/modified with exact paths & key symbols, (3) Commands run & test results, (4) Key findings & remaining next steps. Be factual and compact.",
+              },
+              { role: "user", content: transcript },
+            ],
+            tools: [],
+            temperature: 0.2,
+            maxTokens: 2048,
+            timeoutMs: Math.min(timeoutMs, 90_000),
+            signal,
+          });
+          return res.message.content;
+        },
+      });
 
       updateTask(session.id, {
         currentStep: step,
@@ -346,6 +548,9 @@ export async function runLocalSubagent(
         timeoutMs,
         signal,
       });
+
+      lastObservedPromptTokens = completion.usage.promptTokens;
+      lastObservedMsgCount = session.messages.length;
 
       recordUsage(step, completion.usage, completion.durationMs, completion.tokensPerSec);
 
