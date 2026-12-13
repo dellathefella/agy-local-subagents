@@ -240,15 +240,18 @@ export async function runLocalSubagent(
 
   const recordUsage = (stepNum: number, u: TokenUsage) => {
     const cached = u.cachedTokens ?? 0;
+    const reported = Boolean(u.cacheReported) || cached > 0;
     runUsage.promptTokens += u.promptTokens;
     runUsage.completionTokens += u.completionTokens;
     runUsage.totalTokens += u.totalTokens;
     runUsage.cachedTokens = (runUsage.cachedTokens ?? 0) + cached;
+    if (reported) runUsage.cacheReported = true;
 
     session.usage.promptTokens += u.promptTokens;
     session.usage.completionTokens += u.completionTokens;
     session.usage.totalTokens += u.totalTokens;
     session.usage.cachedTokens = (session.usage.cachedTokens ?? 0) + cached;
+    if (reported) session.usage.cacheReported = true;
 
     session.usageHistory!.push({
       timestamp: new Date().toISOString(),
@@ -257,6 +260,7 @@ export async function runLocalSubagent(
       completionTokens: u.completionTokens,
       totalTokens: u.totalTokens,
       cachedTokens: cached,
+      cacheReported: reported,
     });
   };
 

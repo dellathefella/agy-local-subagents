@@ -1107,7 +1107,7 @@ export function renderDashboardHtml(): string {
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
     const fmtMs = (ms) => ms >= 1000 ? (ms / 1000).toFixed(1) + "s" : ms + "ms";
     const fmtNum = (n) => Number(n || 0).toLocaleString();
-    const fmtPct = (r) => (Number(r || 0) * 100).toFixed(1) + "%";
+    const fmtPct = (r) => (r === null || r === undefined) ? "N/A" : (Number(r) * 100).toFixed(1) + "%";
 
     let cachedAgentsList = [];
     let selectedSessionId = null;
@@ -1284,9 +1284,11 @@ export function renderDashboardHtml(): string {
             }
 
             const cx = x + barW / 2;
-            const cy = padT + plotH - (h.cacheHitRatio || 0) * plotH;
-            linePts.push(cx.toFixed(1) + "," + cy.toFixed(1));
-            bars += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="4" fill="#f59e0b" stroke="#060912" stroke-width="1.5"><title>' + tip + '</title></circle>';
+            if (h.cacheHitRatio !== null && h.cacheHitRatio !== undefined) {
+              const cy = padT + plotH - h.cacheHitRatio * plotH;
+              linePts.push(cx.toFixed(1) + "," + cy.toFixed(1));
+              bars += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="4" fill="#f59e0b" stroke="#060912" stroke-width="1.5"><title>' + tip + '</title></circle>';
+            }
 
             const label = h.sessionId.slice(-6);
             bars += '<text x="' + cx.toFixed(1) + '" y="' + (H - 10) + '" fill="#7c8da6" font-size="10" font-family="monospace" text-anchor="middle">' + esc(label) + '</text>';
@@ -1314,15 +1316,19 @@ export function renderDashboardHtml(): string {
           document.getElementById("metricsByModel").innerHTML = '<div class="empty-state">No model usage recorded yet.</div>';
         } else {
           const rows = models.map((m) => {
-            const pct = Math.round((m.cacheHitRatio || 0) * 100);
+            const hasCache = m.cacheHitRatio !== null && m.cacheHitRatio !== undefined;
+            const pct = hasCache ? Math.round(m.cacheHitRatio * 100) : 0;
+            const cacheCell = hasCache
+              ? '<div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%;background:#10b981;"></div></div><span class="mono">' + fmtPct(m.cacheHitRatio) + '</span>'
+              : '<span class="muted mono" title="Backend did not report prompt_tokens_details.cached_tokens">N/A</span>';
             return '<tr>' +
               '<td class="mono"><strong>' + esc(m.model) + '</strong></td>' +
               '<td class="mono">' + m.sessions + '</td>' +
               '<td class="mono">' + fmtNum(m.promptTokens) + '</td>' +
               '<td class="mono">' + fmtNum(m.completionTokens) + '</td>' +
               '<td class="mono"><strong>' + fmtNum(m.totalTokens) + '</strong></td>' +
-              '<td class="mono" style="color:var(--green);">' + fmtNum(m.cachedTokens) + '</td>' +
-              '<td><div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%;background:#10b981;"></div></div><span class="mono">' + fmtPct(m.cacheHitRatio) + '</span></td>' +
+              '<td class="mono" style="color:var(--green);">' + (hasCache ? fmtNum(m.cachedTokens) : '<span class="muted">—</span>') + '</td>' +
+              '<td>' + cacheCell + '</td>' +
             '</tr>';
           }).join("");
           document.getElementById("metricsByModel").innerHTML =
@@ -1487,7 +1493,8 @@ export function renderDashboardHtml(): string {
       toggleBtn.textContent = "Expand Thinking";
 
       const cached = s.usage?.cachedTokens || 0;
-      const hitPct = s.usage?.promptTokens ? ((cached / s.usage.promptTokens) * 100).toFixed(1) + "%" : "0.0%";
+      const cacheReported = Boolean(s.usage?.cacheReported) || cached > 0;
+      const hitPct = cacheReported && s.usage?.promptTokens ? ((cached / s.usage.promptTokens) * 100).toFixed(1) + "%" : "N/A";
       const metaBar = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">' +
         '<span class="pill blue">' + fmtNum(s.usage?.totalTokens || 0) + ' total tok</span>' +
         '<span class="pill green">' + fmtNum(cached) + ' cached (' + hitPct + ')</span>' +

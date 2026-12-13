@@ -174,6 +174,7 @@ export interface TokenUsage {
   completionTokens: number;
   totalTokens: number;
   cachedTokens?: number;
+  cacheReported?: boolean;
 }
 
 export interface UsageHistoryPoint {
@@ -183,6 +184,7 @@ export interface UsageHistoryPoint {
   completionTokens: number;
   totalTokens: number;
   cachedTokens: number;
+  cacheReported?: boolean;
 }
 
 export interface SubagentSession {

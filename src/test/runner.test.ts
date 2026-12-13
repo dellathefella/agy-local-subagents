@@ -664,19 +664,42 @@ test("aggregates historical token usage and KV cache hit ratio across sessions",
           completionTokens: 300,
           totalTokens: 1300,
           cachedTokens: 250,
+          cacheReported: true,
+        },
+      },
+      dir,
+    );
+    // Session from a backend that does not report cached_tokens should not dilute ratio
+    saveSession(
+      {
+        id: "s-3",
+        agentName: "heteroclifford",
+        model: "unreported-model",
+        workingDir: "/tmp",
+        createdAt: "2026-12-13T10:04:00Z",
+        updatedAt: "2026-12-13T10:05:00Z",
+        messages: [],
+        traces: [],
+        usage: {
+          promptTokens: 10000,
+          completionTokens: 100,
+          totalTokens: 10100,
+          cachedTokens: 0,
+          cacheReported: false,
         },
       },
       dir,
     );
 
     const metrics = getHistoricalMetrics(20, dir);
-    assert.equal(metrics.totals.sessions, 2);
-    assert.equal(metrics.totals.totalTokens, 2500);
+    assert.equal(metrics.totals.sessions, 3);
+    assert.equal(metrics.totals.totalTokens, 12600);
     assert.equal(metrics.totals.cachedTokens, 1000);
-    assert.equal(metrics.totals.cacheHitRatio, 0.5);
-    assert.equal(metrics.byModel.length, 2);
-    assert.equal(metrics.history.length, 2);
+    assert.equal(metrics.totals.cacheHitRatio, 0.5); // 1000 / 2000 reported prompt tokens
+    assert.equal(metrics.byModel.length, 3);
+    assert.equal(metrics.history.length, 3);
     assert.equal(metrics.history[0].cacheHitRatio, 0.75);
+    assert.equal(metrics.history[2].cacheHitRatio, null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

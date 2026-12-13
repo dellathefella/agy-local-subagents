@@ -204,11 +204,12 @@ export async function callLocalChatCompletion(params: {
   const promptTokens = json.usage?.prompt_tokens ?? 0;
   const completionTokens = json.usage?.completion_tokens ?? 0;
   const totalTokens = json.usage?.total_tokens ?? promptTokens + completionTokens;
-  const cachedTokens =
+  const rawCached =
     json.usage?.prompt_tokens_details?.cached_tokens ??
     json.usage?.cached_tokens ??
-    json.usage?.cache_read_input_tokens ??
-    0;
+    json.usage?.cache_read_input_tokens;
+  const cacheReported = typeof rawCached === "number";
+  const cachedTokens = cacheReported ? rawCached : 0;
 
   return {
     message: {
@@ -222,6 +223,7 @@ export async function callLocalChatCompletion(params: {
       completionTokens,
       totalTokens,
       cachedTokens,
+      cacheReported,
     },
     finishReason: choice.finish_reason ?? null,
   };

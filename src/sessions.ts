@@ -85,20 +85,22 @@ export interface HistoricalMetrics {
   totals: {
     sessions: number;
     promptTokens: number;
+    reportedPromptTokens: number;
     completionTokens: number;
     totalTokens: number;
     cachedTokens: number;
-    cacheHitRatio: number;
+    cacheHitRatio: number | null;
     toolCalls: number;
   };
   byModel: Array<{
     model: string;
     sessions: number;
     promptTokens: number;
+    reportedPromptTokens: number;
     completionTokens: number;
     totalTokens: number;
     cachedTokens: number;
-    cacheHitRatio: number;
+    cacheHitRatio: number | null;
   }>;
   history: Array<{
     sessionId: string;
@@ -109,7 +111,7 @@ export interface HistoricalMetrics {
     completionTokens: number;
     totalTokens: number;
     cachedTokens: number;
-    cacheHitRatio: number;
+    cacheHitRatio: number | null;
   }>;
 }
 
@@ -121,10 +123,11 @@ export function getHistoricalMetrics(
     totals: {
       sessions: 0,
       promptTokens: 0,
+      reportedPromptTokens: 0,
       completionTokens: 0,
       totalTokens: 0,
       cachedTokens: 0,
-      cacheHitRatio: 0,
+      cacheHitRatio: null,
       toolCalls: 0,
     },
     byModel: [],
@@ -154,6 +157,7 @@ export function getHistoricalMetrics(
       model: string;
       sessions: number;
       promptTokens: number;
+      reportedPromptTokens: number;
       completionTokens: number;
       totalTokens: number;
       cachedTokens: number;
@@ -161,6 +165,7 @@ export function getHistoricalMetrics(
   >();
 
   let totalPrompt = 0;
+  let totalReportedPrompt = 0;
   let totalCompletion = 0;
   let totalTokens = 0;
   let totalCached = 0;
@@ -171,8 +176,10 @@ export function getHistoricalMetrics(
     const completion = s.usage?.completionTokens ?? 0;
     const total = s.usage?.totalTokens ?? prompt + completion;
     const cached = s.usage?.cachedTokens ?? 0;
+    const reported = Boolean(s.usage?.cacheReported) || cached > 0;
 
     totalPrompt += prompt;
+    if (reported) totalReportedPrompt += prompt;
     totalCompletion += completion;
     totalTokens += total;
     totalCached += cached;
@@ -182,12 +189,14 @@ export function getHistoricalMetrics(
       model: s.model,
       sessions: 0,
       promptTokens: 0,
+      reportedPromptTokens: 0,
       completionTokens: 0,
       totalTokens: 0,
       cachedTokens: 0,
     };
     existing.sessions += 1;
     existing.promptTokens += prompt;
+    if (reported) existing.reportedPromptTokens += prompt;
     existing.completionTokens += completion;
     existing.totalTokens += total;
     existing.cachedTokens += cached;
@@ -199,9 +208,9 @@ export function getHistoricalMetrics(
     .map((m) => ({
       ...m,
       cacheHitRatio:
-        m.promptTokens > 0
-          ? Number((m.cachedTokens / m.promptTokens).toFixed(4))
-          : 0,
+        m.reportedPromptTokens > 0
+          ? Number((m.cachedTokens / m.reportedPromptTokens).toFixed(4))
+          : null,
     }));
 
   const history = sessions.slice(-limit).map((s) => {
@@ -209,6 +218,7 @@ export function getHistoricalMetrics(
     const completion = s.usage?.completionTokens ?? 0;
     const total = s.usage?.totalTokens ?? prompt + completion;
     const cached = s.usage?.cachedTokens ?? 0;
+    const reported = Boolean(s.usage?.cacheReported) || cached > 0;
     return {
       sessionId: s.id,
       timestamp: s.updatedAt,
@@ -219,7 +229,7 @@ export function getHistoricalMetrics(
       totalTokens: total,
       cachedTokens: cached,
       cacheHitRatio:
-        prompt > 0 ? Number((cached / prompt).toFixed(4)) : 0,
+        reported && prompt > 0 ? Number((cached / prompt).toFixed(4)) : null,
     };
   });
 
@@ -227,11 +237,14 @@ export function getHistoricalMetrics(
     totals: {
       sessions: sessions.length,
       promptTokens: totalPrompt,
+      reportedPromptTokens: totalReportedPrompt,
       completionTokens: totalCompletion,
       totalTokens,
       cachedTokens: totalCached,
       cacheHitRatio:
-        totalPrompt > 0 ? Number((totalCached / totalPrompt).toFixed(4)) : 0,
+        totalReportedPrompt > 0
+          ? Number((totalCached / totalReportedPrompt).toFixed(4))
+          : null,
       toolCalls: totalToolCalls,
     },
     byModel,
