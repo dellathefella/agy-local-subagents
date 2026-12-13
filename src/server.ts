@@ -180,7 +180,7 @@ export function createMcpServer(): McpServer {
         .number()
         .int()
         .min(1)
-        .max(50)
+        .max(200)
         .optional()
         .describe("Override the maximum number of tool-use reasoning steps."),
       temperature: z
@@ -292,7 +292,7 @@ export function createMcpServer(): McpServer {
             prompt: z.string(),
             model: z.string().optional(),
             workingDir: z.string().optional(),
-            maxSteps: z.number().int().min(1).max(50).optional(),
+            maxSteps: z.number().int().min(1).max(200).optional(),
             noCache: z.boolean().optional(),
           }),
         )
@@ -398,7 +398,7 @@ export function createMcpServer(): McpServer {
         .describe("Workspace directory (required when scope='workspace')."),
       defaultModel: z.string().optional(),
       defaultProvider: z.string().optional(),
-      defaultMaxSteps: z.number().int().min(1).max(100).optional(),
+      defaultMaxSteps: z.number().int().min(1).max(200).optional(),
       defaultTimeoutMs: z.number().int().min(5000).optional(),
       defaultTemperature: z.number().min(0).max(2).optional(),
       maxTemperature: z.number().min(0).max(2).optional(),

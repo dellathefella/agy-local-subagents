@@ -717,7 +717,7 @@ export function renderDashboardHtml(): string {
                 <input id="runDir" value="/home/jdella/.config/agy-local-subagents/scratch-test" />
               </label>
               <label>Max Steps
-                <input id="runMaxSteps" type="number" value="8" min="1" max="50" />
+                <input id="runMaxSteps" type="number" value="15" min="1" max="200" />
               </label>
             </div>
             <label style="margin-bottom: 12px;">Prompt
@@ -855,7 +855,7 @@ export function renderDashboardHtml(): string {
                 <input id="cfgMaxOutput" type="number" step="512" min="64" placeholder="from model" />
               </label>
               <label>Default Max Steps
-                <input id="cfgMaxSteps" type="number" min="1" max="100" />
+                <input id="cfgMaxSteps" type="number" min="1" max="200" />
               </label>
               <label>Default Reasoning Effort
                 <select id="cfgReasoning">
