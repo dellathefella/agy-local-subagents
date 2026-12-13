@@ -1132,3 +1132,105 @@ test("handles concurrent POST /mcp requests and background delegate_task + wait_
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 });
+
+test("auto-detaches synchronous delegate_task into background when syncTimeoutSeconds is exceeded", async () => {
+  const workspace = makeTempDir("agy-autodetach-ws-");
+  const mockLlm = http.createServer(async (req, res) => {
+    for await (const _ of req) {
+      // drain
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { role: "assistant", content: "Finished after auto-detach!" },
+          },
+        ],
+        usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+  const llmAddr = mockLlm.address();
+  assert.ok(llmAddr && typeof llmAddr === "object");
+
+  const mcpSrv = await startHttpServer("127.0.0.1", 0);
+  const mcpAddr = mcpSrv.address();
+  assert.ok(mcpAddr && typeof mcpAddr === "object");
+  const mcpUrl = `http://127.0.0.1:${mcpAddr.port}/mcp`;
+
+  const prevDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = workspace;
+
+  const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
+    const res = await fetch(mcpUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    });
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    const dataLine = text.split(/\r?\n/).find((l) => l.startsWith("data: "));
+    assert.ok(dataLine);
+    const parsed = JSON.parse(dataLine.slice(6)) as {
+      result?: { content?: Array<{ text?: string }> };
+    };
+    return parsed.result?.content?.[0]?.text ?? "";
+  };
+
+  try {
+    fs.writeFileSync(
+      path.join(workspace, ".agy-local-agents.json"),
+      JSON.stringify({
+        defaultProvider: "mock",
+        defaultModel: "mock/slow",
+        syncTimeoutSeconds: 1,
+        providers: {
+          mock: {
+            baseURL: `http://127.0.0.1:${llmAddr.port}/v1`,
+            defaultModel: "slow",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    // Synchronous call exceeds 1s soft timeout -> auto-detaches cleanly!
+    const detachedRaw = await callMcp(1, "delegate_task", {
+      agent: "coder",
+      prompt: "Slow task",
+      workingDir: workspace,
+    });
+    const detached = JSON.parse(detachedRaw) as {
+      status: string;
+      sessionId: string;
+    };
+    assert.equal(detached.status, "running_in_background");
+    assert.ok(detached.sessionId);
+
+    // Background run completes and wait_for_task retrieves the full result
+    const finalText = await callMcp(2, "wait_for_task", {
+      sessionId: detached.sessionId,
+      timeoutSeconds: 10,
+    });
+    assert.match(finalText, /Finished after auto-detach!/);
+  } finally {
+    if (prevDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevDir;
+    mcpSrv.close();
+    mockLlm.close();
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});

@@ -55,6 +55,7 @@ export function getDefaultConfig(): LocalSubagentsConfig {
     defaultProvider: "ollama",
     defaultModel: "ollama/qwen2.5-coder:14b",
     defaultMaxSteps: Number(process.env.AGY_LOCAL_MAX_STEPS || 15),
+    syncTimeoutSeconds: Number(process.env.AGY_LOCAL_SYNC_TIMEOUT_S || 120),
     defaultTimeoutMs: Number(process.env.AGY_LOCAL_TIMEOUT_MS || 300_000),
     compaction: {
       auto: true,
@@ -118,6 +119,8 @@ function mergeConfig(
     smallModel: override.smallModel ?? base.smallModel,
     defaultMaxSteps: override.defaultMaxSteps ?? base.defaultMaxSteps,
     minMaxSteps: override.minMaxSteps ?? base.minMaxSteps,
+    syncTimeoutSeconds:
+      override.syncTimeoutSeconds ?? base.syncTimeoutSeconds,
     defaultTimeoutMs: override.defaultTimeoutMs ?? base.defaultTimeoutMs,
     defaultTemperature: override.defaultTemperature ?? base.defaultTemperature,
     maxTemperature: override.maxTemperature ?? base.maxTemperature,

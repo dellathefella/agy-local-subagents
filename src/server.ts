@@ -243,24 +243,27 @@ export function createMcpServer(): McpServer {
       background,
     }) => {
       try {
+        const cwd = workingDir || process.cwd();
+        const preId = sessionId || createSessionId(agent);
+        const runPromise = runLocalSubagent({
+          agentName: agent,
+          prompt,
+          workingDir: cwd,
+          modelOverride: model,
+          sessionId,
+          preallocatedSessionId: sessionId ? undefined : preId,
+          maxStepsOverride: maxSteps,
+          temperatureOverride: temperature,
+          topPOverride: topP,
+          maxTokensOverride: maxTokens,
+          contextLimitOverride: contextLimit,
+          reasoningEffortOverride: reasoningEffort,
+          sharedContext,
+          noCache,
+        });
+
         if (background) {
-          const preId = sessionId || createSessionId(agent);
-          void runLocalSubagent({
-            agentName: agent,
-            prompt,
-            workingDir: workingDir || process.cwd(),
-            modelOverride: model,
-            sessionId,
-            preallocatedSessionId: sessionId ? undefined : preId,
-            maxStepsOverride: maxSteps,
-            temperatureOverride: temperature,
-            topPOverride: topP,
-            maxTokensOverride: maxTokens,
-            contextLimitOverride: contextLimit,
-            reasoningEffortOverride: reasoningEffort,
-            sharedContext,
-            noCache,
-          }).catch(() => {});
+          void runPromise.catch(() => {});
           return {
             content: [
               {
@@ -279,23 +282,55 @@ export function createMcpServer(): McpServer {
             ],
           };
         }
-        const res = await runLocalSubagent({
-          agentName: agent,
-          prompt,
-          workingDir: workingDir || process.cwd(),
-          modelOverride: model,
-          sessionId,
-          maxStepsOverride: maxSteps,
-          temperatureOverride: temperature,
-          topPOverride: topP,
-          maxTokensOverride: maxTokens,
-          contextLimitOverride: contextLimit,
-          reasoningEffortOverride: reasoningEffort,
-          sharedContext,
-          noCache,
-        });
+
+        const cfg = loadConfig(cwd);
+        const syncTimeoutMs = Math.max(
+          1000,
+          (cfg.syncTimeoutSeconds ?? 120) * 1000,
+        );
+        let detached = false;
+        let timer: NodeJS.Timeout | undefined;
+        const raced = await Promise.race([
+          runPromise.then((res) => ({ kind: "done" as const, res })),
+          new Promise<{ kind: "timeout" }>((resolve) => {
+            timer = setTimeout(() => {
+              detached = true;
+              resolve({ kind: "timeout" });
+            }, syncTimeoutMs);
+          }),
+        ]);
+        if (timer) clearTimeout(timer);
+
+        if (raced.kind === "done") {
+          return {
+            content: [{ type: "text", text: formatDelegateResult(raced.res) }],
+          };
+        }
+
+        // Prevent unhandled rejection if the detached task later fails
+        if (detached) {
+          void runPromise.catch(() => {});
+        }
+        const snap = listActiveTasks(false).active.find(
+          (t) => t.sessionId === preId,
+        );
         return {
-          content: [{ type: "text", text: formatDelegateResult(res) }],
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  status: "running_in_background",
+                  sessionId: preId,
+                  agent,
+                  snapshot: snap ?? null,
+                  hint: "Task auto-detached before MCP client timeout and is still running cleanly in the background. Call wait_for_task(sessionId, timeoutSeconds=90) or get_local_session(sessionId) to collect the result.",
+                },
+                null,
+                2,
+              ),
+            },
+          ],
         };
       } catch (err: unknown) {
         return {
@@ -356,25 +391,29 @@ export function createMcpServer(): McpServer {
         .describe("List of independent subtasks to run concurrently."),
     },
     async ({ workingDir, sharedContext, background, tasks }) => {
-      if (background) {
-        const launched = tasks.map((t, idx) => {
-          const preId = createSessionId(t.agent);
-          void runLocalSubagent({
-            agentName: t.agent,
-            prompt: t.prompt,
-            workingDir: t.workingDir || workingDir || process.cwd(),
-            modelOverride: t.model,
-            preallocatedSessionId: preId,
-            maxStepsOverride: t.maxSteps,
-            sharedContext,
-            noCache: t.noCache,
-          }).catch(() => {});
-          return {
-            label: t.label || `Task ${idx + 1} (${t.agent})`,
-            agent: t.agent,
-            sessionId: preId,
-          };
+      const defaultCwd = workingDir || process.cwd();
+      const launched = tasks.map((t, idx) => {
+        const preId = createSessionId(t.agent);
+        const promise = runLocalSubagent({
+          agentName: t.agent,
+          prompt: t.prompt,
+          workingDir: t.workingDir || defaultCwd,
+          modelOverride: t.model,
+          preallocatedSessionId: preId,
+          maxStepsOverride: t.maxSteps,
+          sharedContext,
+          noCache: t.noCache,
         });
+        return {
+          label: t.label || `Task ${idx + 1} (${t.agent})`,
+          agent: t.agent,
+          sessionId: preId,
+          promise,
+        };
+      });
+
+      if (background) {
+        for (const item of launched) void item.promise.catch(() => {});
         return {
           content: [
             {
@@ -382,7 +421,11 @@ export function createMcpServer(): McpServer {
               text: JSON.stringify(
                 {
                   status: "started",
-                  tasks: launched,
+                  tasks: launched.map(({ label, agent, sessionId }) => ({
+                    label,
+                    agent,
+                    sessionId,
+                  })),
                   hint: "Call wait_for_task with sessionIds to collect results cleanly under MCP client timeouts.",
                 },
                 null,
@@ -393,30 +436,75 @@ export function createMcpServer(): McpServer {
         };
       }
 
-      const settled = await Promise.allSettled(
-        tasks.map((t) =>
-          runLocalSubagent({
-            agentName: t.agent,
-            prompt: t.prompt,
-            workingDir: t.workingDir || workingDir || process.cwd(),
-            modelOverride: t.model,
-            maxStepsOverride: t.maxSteps,
-            sharedContext,
-            noCache: t.noCache,
-          }),
-        ),
+      const cfg = loadConfig(defaultCwd);
+      const syncTimeoutMs = Math.max(
+        1000,
+        (cfg.syncTimeoutSeconds ?? 120) * 1000,
       );
+      const allSettledPromise = Promise.allSettled(
+        launched.map((l) => l.promise),
+      );
+      let timer: NodeJS.Timeout | undefined;
+      const raced = await Promise.race([
+        allSettledPromise.then((settled) => ({ kind: "done" as const, settled })),
+        new Promise<{ kind: "timeout" }>((resolve) => {
+          timer = setTimeout(() => resolve({ kind: "timeout" }), syncTimeoutMs);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
 
-      const sections = settled.map((outcome, idx) => {
-        const label = tasks[idx].label || `Task ${idx + 1} (${tasks[idx].agent})`;
-        if (outcome.status === "fulfilled") {
-          return `## ${label}\n${formatDelegateResult(outcome.value)}`;
+      if (raced.kind === "done") {
+        const sections = raced.settled.map((outcome, idx) => {
+          const label = launched[idx].label;
+          if (outcome.status === "fulfilled") {
+            return `## ${label}\n${formatDelegateResult(outcome.value)}`;
+          }
+          return `## ${label}\nERROR: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`;
+        });
+        return {
+          content: [{ type: "text", text: sections.join("\n\n") }],
+        };
+      }
+
+      // Auto-detach remaining running tasks cleanly before MCP client timeout
+      for (const item of launched) void item.promise.catch(() => {});
+      const { active, recent } = listActiveTasks(true);
+      const summary = launched.map((item) => {
+        const act = active.find((a) => a.sessionId === item.sessionId);
+        if (act) {
+          return {
+            label: item.label,
+            sessionId: item.sessionId,
+            done: false,
+            status: act.status,
+            step: `${act.currentStep}/${act.maxSteps}`,
+            lastAction: act.lastAction,
+          };
         }
-        return `## ${label}\nERROR: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`;
+        const rec = recent.find((r) => r.sessionId === item.sessionId);
+        return {
+          label: item.label,
+          sessionId: item.sessionId,
+          done: true,
+          status: rec?.status ?? "completed",
+        };
       });
 
       return {
-        content: [{ type: "text", text: sections.join("\n\n") }],
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                status: "running_in_background",
+                tasks: summary,
+                hint: "One or more parallel tasks exceeded syncTimeoutSeconds and auto-detached to avoid MCP client timeout. Call wait_for_task(sessionIds=[...], timeoutSeconds=90) to collect all results.",
+              },
+              null,
+              2,
+            ),
+          },
+        ],
       };
     },
   );
@@ -492,6 +580,7 @@ export function createMcpServer(): McpServer {
       defaultProvider: z.string().optional(),
       defaultMaxSteps: z.number().int().min(1).max(200).optional(),
       minMaxSteps: z.number().int().min(0).max(200).optional(),
+      syncTimeoutSeconds: z.number().int().min(5).max(170).optional(),
       defaultTimeoutMs: z.number().int().min(5000).optional(),
       defaultTemperature: z.number().min(0).max(2).optional(),
       maxTemperature: z.number().min(0).max(2).optional(),
@@ -529,6 +618,8 @@ export function createMcpServer(): McpServer {
         patch.defaultMaxSteps = args.defaultMaxSteps;
       if (args.minMaxSteps !== undefined)
         patch.minMaxSteps = args.minMaxSteps;
+      if (args.syncTimeoutSeconds !== undefined)
+        patch.syncTimeoutSeconds = args.syncTimeoutSeconds;
       if (args.defaultTimeoutMs !== undefined)
         patch.defaultTimeoutMs = args.defaultTimeoutMs;
       if (args.defaultTemperature !== undefined)
