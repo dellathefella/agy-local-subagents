@@ -1,0 +1,137 @@
+export type ToolName =
+  | "read"
+  | "write"
+  | "edit"
+  | "glob"
+  | "grep"
+  | "list"
+  | "bash";
+
+export const ALL_TOOLS: ToolName[] = [
+  "read",
+  "write",
+  "edit",
+  "glob",
+  "grep",
+  "list",
+  "bash",
+];
+
+export interface ProviderConfig {
+  baseURL: string;
+  apiKey?: string;
+  defaultModel?: string;
+  headers?: Record<string, string>;
+}
+
+export interface LocalSubagentsConfig {
+  defaultProvider: string;
+  defaultModel: string;
+  defaultMaxSteps: number;
+  defaultTimeoutMs: number;
+  providers: Record<string, ProviderConfig>;
+  agents?: Record<string, Partial<AgentFrontmatter> & { prompt?: string }>;
+}
+
+export interface AgentFrontmatter {
+  name?: string;
+  description?: string;
+  mode?: "subagent" | "primary" | "all";
+  model?: string;
+  temperature?: number;
+  maxSteps?: number;
+  maxTokens?: number;
+  tools?: Partial<Record<ToolName, boolean>> | ToolName[];
+  hidden?: boolean;
+}
+
+export interface AgentDefinition {
+  name: string;
+  description: string;
+  mode: "subagent" | "primary" | "all";
+  model: string;
+  temperature?: number;
+  maxSteps: number;
+  maxTokens?: number;
+  tools: Record<ToolName, boolean>;
+  systemPrompt: string;
+  source: "builtin" | "global" | "workspace" | "config";
+  sourcePath?: string;
+}
+
+export interface ResolvedModel {
+  providerName: string;
+  modelId: string;
+  baseURL: string;
+  apiKey?: string;
+  headers?: Record<string, string>;
+}
+
+export interface ChatMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  name?: string;
+  tool_call_id?: string;
+  tool_calls?: ToolCall[];
+}
+
+export interface ToolCall {
+  id: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export interface ToolCallTrace {
+  step: number;
+  tool: string;
+  args: Record<string, unknown>;
+  resultPreview: string;
+  isError: boolean;
+  durationMs: number;
+}
+
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface SubagentSession {
+  id: string;
+  agentName: string;
+  model: string;
+  workingDir: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+  traces: ToolCallTrace[];
+  usage: TokenUsage;
+}
+
+export interface DelegateOptions {
+  agentName: string;
+  prompt: string;
+  workingDir: string;
+  modelOverride?: string;
+  sessionId?: string;
+  maxStepsOverride?: number;
+  temperatureOverride?: number;
+  timeoutMs?: number;
+}
+
+export interface DelegateResult {
+  sessionId: string;
+  agentName: string;
+  model: string;
+  provider: string;
+  workingDir: string;
+  output: string;
+  stepsUsed: number;
+  hitMaxSteps: boolean;
+  toolCalls: ToolCallTrace[];
+  usage: TokenUsage;
+  durationMs: number;
+}
