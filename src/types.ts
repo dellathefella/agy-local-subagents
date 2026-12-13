@@ -196,6 +196,8 @@ export interface DelegateResult {
   output: string;
   stepsUsed: number;
   hitMaxSteps: boolean;
+  doomLoopDetected?: boolean;
+  cancelled?: boolean;
   toolCalls: ToolCallTrace[];
   usage: TokenUsage;
   durationMs: number;

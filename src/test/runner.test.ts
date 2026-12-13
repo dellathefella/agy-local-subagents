@@ -9,6 +9,8 @@ import { executeWorkspaceTool } from "../tools.js";
 import { discoverAgents } from "../agents.js";
 import { loadConfig, resolveModel, saveConfigPatch } from "../config.js";
 import { stripJsonComments } from "../opencode.js";
+import { cancelTask, listActiveTasks } from "../registry.js";
+import { loadSession } from "../sessions.js";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -358,5 +360,237 @@ test("enforces OpenCode compaction and workspace config patch (maxTemperature, c
     if (prevDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
     else process.env.OPENCODE_CONFIG_DIR = prevDir;
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("detects doom loops after repeated identical tool calls and stops early", async () => {
+  const workspace = makeTempDir("agy-doom-ws-");
+  const sessionsDir = makeTempDir("agy-doom-sess-");
+  fs.writeFileSync(path.join(workspace, "a.txt"), "hello\n", "utf8");
+
+  let calls = 0;
+  let sawWarning = false;
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      messages: Array<{ role: string; content: string | null }>;
+      tools?: unknown[];
+    };
+
+    calls++;
+    res.setHeader("Content-Type", "application/json");
+
+    if (
+      body.messages.some(
+        (m) => m.role === "user" && (m.content ?? "").includes("3 times in a row"),
+      )
+    ) {
+      sawWarning = true;
+    }
+
+    // Final summary call has no tools
+    if (!body.tools || body.tools.length === 0) {
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                role: "assistant",
+                content: "Stopped after doom-loop detection.",
+              },
+            },
+          ],
+          usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+        }),
+      );
+      return;
+    }
+
+    // Keep calling the exact same tool with identical arguments
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: "tool_calls",
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  id: `tc_${calls}`,
+                  type: "function",
+                  function: {
+                    name: "read",
+                    arguments: JSON.stringify({ filePath: "a.txt" }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+        usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+
+  const prevDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = workspace;
+
+  try {
+    fs.writeFileSync(
+      path.join(workspace, ".agy-local-agents.json"),
+      JSON.stringify({
+        defaultProvider: "mock",
+        defaultModel: "mock/loop-model",
+        providers: {
+          mock: {
+            baseURL: `http://127.0.0.1:${address.port}/v1`,
+            defaultModel: "loop-model",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const res = await runLocalSubagent(
+      {
+        agentName: "explore",
+        prompt: "Read a.txt",
+        workingDir: workspace,
+        maxStepsOverride: 10,
+      },
+      sessionsDir,
+    );
+
+    assert.equal(res.doomLoopDetected, true);
+    assert.equal(sawWarning, true);
+    assert.equal(res.stepsUsed, 4); // Stopped at step 4 instead of burning all 10
+    assert.match(res.output, /doom-loop/i);
+  } finally {
+    if (prevDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevDir;
+    server.close();
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(sessionsDir, { recursive: true, force: true });
+  }
+});
+
+test("supports live task monitoring, mid-flight cancellation, and incremental session saves", async () => {
+  const workspace = makeTempDir("agy-cancel-ws-");
+  const sessionsDir = makeTempDir("agy-cancel-sess-");
+  fs.writeFileSync(path.join(workspace, "b.txt"), "data\n", "utf8");
+
+  let callNum = 0;
+  let resolveStep2Started!: () => void;
+  const step2Started = new Promise<void>((r) => {
+    resolveStep2Started = r;
+  });
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    callNum++;
+    res.setHeader("Content-Type", "application/json");
+
+    if (callNum === 1) {
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "c1",
+                    type: "function",
+                    function: {
+                      name: "read",
+                      arguments: JSON.stringify({ filePath: "b.txt" }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 15, completion_tokens: 10, total_tokens: 25 },
+        }),
+      );
+      return;
+    }
+
+    // Step 2 hangs intentionally until client cancels
+    resolveStep2Started();
+    const timer = setTimeout(() => {
+      if (!res.writableEnded) res.end("{}");
+    }, 30_000);
+    req.on("close", () => clearTimeout(timer));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+
+  const prevDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = workspace;
+
+  try {
+    fs.writeFileSync(
+      path.join(workspace, ".agy-local-agents.json"),
+      JSON.stringify({
+        defaultProvider: "mock",
+        defaultModel: "mock/slow-model",
+        providers: {
+          mock: {
+            baseURL: `http://127.0.0.1:${address.port}/v1`,
+            defaultModel: "slow-model",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const runPromise = runLocalSubagent(
+      {
+        agentName: "explore",
+        prompt: "Read b.txt and hang",
+        workingDir: workspace,
+        maxStepsOverride: 5,
+      },
+      sessionsDir,
+    );
+
+    await step2Started;
+    const { active } = listActiveTasks(false);
+    assert.equal(active.length, 1);
+    assert.equal(active[0].currentStep, 2);
+    assert.equal(active[0].toolCallCount, 1);
+
+    // Verify step 1 was already persisted incrementally before step 2 finished
+    const midSession = loadSession(active[0].sessionId, sessionsDir);
+    assert.ok(midSession);
+    assert.equal(midSession.traces.length, 1);
+
+    // Cancel mid-flight
+    const cancelRes = cancelTask(active[0].sessionId);
+    assert.equal(cancelRes.cancelled, true);
+
+    const result = await runPromise;
+    assert.equal(result.cancelled, true);
+    assert.equal(result.toolCalls.length, 1);
+    assert.match(result.output, /cancelled/i);
+  } finally {
+    if (prevDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevDir;
+    server.close();
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(sessionsDir, { recursive: true, force: true });
   }
 });

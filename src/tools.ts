@@ -222,6 +222,7 @@ export async function executeWorkspaceTool(
   toolName: ToolName,
   args: Record<string, unknown>,
   workingDir: string,
+  signal?: AbortSignal,
 ): Promise<{ output: string; isError: boolean }> {
   try {
     switch (toolName) {
@@ -375,6 +376,7 @@ export async function executeWorkspaceTool(
             cwd: workingDir,
             timeout: timeoutMs,
             maxBuffer: 2 * 1024 * 1024,
+            signal,
           });
           const combined = [stdout, stderr ? `[stderr]\n${stderr}` : ""]
             .filter(Boolean)

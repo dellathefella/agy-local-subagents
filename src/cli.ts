@@ -16,6 +16,9 @@ Usage:
   agy-local-subagents config show [--dir <path>]     Show merged config (API keys redacted)
   agy-local-subagents config set <key> <value> [--workspace]
                                                      Update a config value (e.g. maxTemperature, defaultContextLimit, defaultModel)
+  agy-local-subagents tasks [--url <http-url>]       Show live active & recent tasks from the HTTP server
+  agy-local-subagents cancel <sessionId> [--url <http-url>]
+                                                     Cancel an in-flight task on the HTTP server
   agy-local-subagents run <agent> "<prompt>" [opts]  Run a local subagent directly from the CLI
 
 Options for 'run':
@@ -121,6 +124,32 @@ async function main(): Promise<void> {
     }
     console.error(`Unknown config subcommand: ${sub}`);
     process.exit(1);
+  }
+
+  if (cmd === "tasks") {
+    const base = (getFlag(rest, "--url") || process.env.AGY_LOCAL_URL || "http://127.0.0.1:3845").replace(/\/+$/, "");
+    const res = await fetch(`${base}/tasks`);
+    if (!res.ok) {
+      console.error(`Failed to query ${base}/tasks: HTTP ${res.status}`);
+      process.exit(1);
+    }
+    console.log(await res.text());
+    return;
+  }
+
+  if (cmd === "cancel") {
+    const sessionId = rest[0];
+    if (!sessionId) {
+      console.error("Usage: agy-local-subagents cancel <sessionId> [--url http://127.0.0.1:3845]");
+      process.exit(1);
+    }
+    const base = (getFlag(rest, "--url") || process.env.AGY_LOCAL_URL || "http://127.0.0.1:3845").replace(/\/+$/, "");
+    const res = await fetch(`${base}/tasks/${encodeURIComponent(sessionId)}/cancel`, {
+      method: "POST",
+    });
+    console.log(await res.text());
+    if (!res.ok) process.exit(1);
+    return;
   }
 
   if (cmd === "run") {

@@ -26,6 +26,7 @@ export async function callLocalChatCompletion(params: {
   maxTokens?: number;
   reasoningEffort?: string;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<ChatCompletionResponse> {
   const {
     model,
@@ -37,6 +38,7 @@ export async function callLocalChatCompletion(params: {
     maxTokens,
     reasoningEffort,
     timeoutMs,
+    signal,
   } = params;
   const url = `${model.baseURL.replace(/\/+$/, "")}/chat/completions`;
 
@@ -92,8 +94,11 @@ export async function callLocalChatCompletion(params: {
     body.max_tokens = model.maxOutputTokens;
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+  const combinedSignal = signal
+    ? AbortSignal.any([timeoutController.signal, signal])
+    : timeoutController.signal;
 
   let response: Response;
   try {
@@ -101,10 +106,13 @@ export async function callLocalChatCompletion(params: {
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal: combinedSignal,
     });
   } catch (err: unknown) {
     clearTimeout(timer);
+    if (signal?.aborted) {
+      throw new Error("Task cancelled");
+    }
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(
       `Failed to reach local model server "${model.providerName}" at ${url}: ${msg}`,

@@ -17,7 +17,8 @@ When the `local-subagents` MCP server is connected, you can delegate focused sub
    - Pass `sessionId` from a prior result to resume that subagent's conversation with its full context.
 4. **`delegate_parallel`** — Fan out up to 64 independent subtasks to local subagents concurrently.
 5. **`get_local_config` / `update_local_config`** — Inspect or persist global/workspace config settings (`defaultModel`, `maxTemperature`, `defaultTemperature`, `defaultContextLimit`, `defaultMaxOutputTokens`, `defaultReasoningEffort`, and OpenCode `compaction`).
-6. **`list_local_sessions` / `get_local_session`** — Inspect past subagent sessions and tool-call traces.
+6. **`list_active_tasks` / `cancel_task`** — Monitor in-flight local subagents (current step, last tool call, elapsed time, tokens, doom-loop status) or cancel a stuck run mid-flight (partial session state is saved incrementally after every step).
+7. **`list_local_sessions` / `get_local_session`** — Inspect past subagent sessions and tool-call traces.
 
 ## Delegation Best Practices
 

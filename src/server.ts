@@ -8,15 +8,26 @@ import { discoverAgents } from "./agents.js";
 import { probeLocalModels } from "./llm.js";
 import { runLocalSubagent } from "./runner.js";
 import { listSessions, loadSession } from "./sessions.js";
+import {
+  cancelTask,
+  getActiveTaskCount,
+  listActiveTasks,
+} from "./registry.js";
 import type { DelegateResult } from "./types.js";
 
 function formatDelegateResult(res: DelegateResult): string {
+  const flags = [
+    res.hitMaxSteps ? "hitMaxSteps" : "",
+    res.doomLoopDetected ? "doomLoopDetected" : "",
+    res.cancelled ? "cancelled" : "",
+  ].filter(Boolean);
+  const flagSuffix = flags.length ? ` (${flags.join(", ")})` : "";
   const lines = [
     res.output,
     "",
     "---",
     `session_id: ${res.sessionId}`,
-    `agent: ${res.agentName} | model: ${res.provider}/${res.model} | steps: ${res.stepsUsed}${res.hitMaxSteps ? " (hit maxSteps)" : ""} | tools: ${res.toolCalls.length} | tokens: ${res.usage.totalTokens} | duration: ${res.durationMs}ms`,
+    `agent: ${res.agentName} | model: ${res.provider}/${res.model} | steps: ${res.stepsUsed}${flagSuffix} | tools: ${res.toolCalls.length} | tokens: ${res.usage.totalTokens} | duration: ${res.durationMs}ms`,
   ];
   return lines.join("\n");
 }
@@ -428,6 +439,45 @@ export function createMcpServer(): McpServer {
     },
   );
 
+  server.tool(
+    "list_active_tasks",
+    "List currently running and recently finished local subagent tasks, including current step, last action (LLM or tool name), elapsed time, token usage, and doom-loop status.",
+    {
+      includeRecent: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe("Include recently completed/cancelled/failed tasks (default: true)."),
+    },
+    async ({ includeRecent }) => {
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(listActiveTasks(includeRecent), null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.tool(
+    "cancel_task",
+    "Cancel an in-flight local subagent task by sessionId, aborting any pending LLM request or running bash command while preserving its partial session transcript on disk.",
+    {
+      sessionId: z
+        .string()
+        .describe("The sessionId of the active task to cancel (from list_active_tasks or GET /tasks)."),
+    },
+    async ({ sessionId }) => {
+      const result = cancelTask(sessionId);
+      return {
+        isError: !result.found,
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      };
+    },
+  );
+
   return server;
 }
 
@@ -452,13 +502,32 @@ export async function startHttpServer(
         JSON.stringify({
           status: "ok",
           name: "agy-local-subagents",
-          version: "0.2.0",
+          version: "0.3.0",
+          activeTasksCount: getActiveTaskCount(),
           defaultModel: config.defaultModel,
           loadedOpenCodeConfigs: config.loadedOpenCodeConfigs ?? [],
           providers: Object.keys(config.providers),
           agents,
         }),
       );
+      return;
+    }
+
+    if (url.pathname === "/tasks" && req.method === "GET") {
+      const includeRecent = url.searchParams.get("recent") !== "false";
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(listActiveTasks(includeRecent), null, 2));
+      return;
+    }
+
+    const cancelMatch = url.pathname.match(/^\/tasks\/([^/]+)\/cancel$/);
+    if (cancelMatch && req.method === "POST") {
+      const sessionId = decodeURIComponent(cancelMatch[1]);
+      const result = cancelTask(sessionId);
+      res.writeHead(result.found ? 200 : 404, {
+        "Content-Type": "application/json",
+      });
+      res.end(JSON.stringify(result, null, 2));
       return;
     }
 
