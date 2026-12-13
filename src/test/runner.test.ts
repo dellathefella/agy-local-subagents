@@ -13,6 +13,7 @@ import { cancelTask, listActiveTasks } from "../registry.js";
 import { getHistoricalMetrics, loadSession, saveSession } from "../sessions.js";
 import { acquireModelSlot, getModelSlotStats } from "../limiter.js";
 import { getCacheStats } from "../cache.js";
+import { splitThinkTags } from "../llm.js";
 import { startHttpServer } from "../server.js";
 
 function makeTempDir(prefix: string): string {
@@ -850,4 +851,12 @@ test("transparently caches read-only subagent results and invalidates on workspa
     fs.rmSync(sessionsDir, { recursive: true, force: true });
     fs.rmSync(cacheDir, { recursive: true, force: true });
   }
+});
+
+test("extracts <think> tags into reasoning and preserves clean assistant content", () => {
+  const res = splitThinkTags(
+    "<think>Let me check step 1 and step 2.</think>\nFinal answer: 42.",
+  );
+  assert.equal(res.inlineReasoning, "Let me check step 1 and step 2.");
+  assert.equal(res.content, "Final answer: 42.");
 });

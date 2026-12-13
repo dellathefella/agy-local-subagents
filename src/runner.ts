@@ -330,6 +330,9 @@ export async function runLocalSubagent(
       const assistantMessage: ChatMessage = {
         role: "assistant",
         content: completion.message.content,
+        ...(completion.message.reasoning
+          ? { reasoning: completion.message.reasoning }
+          : {}),
         ...(completion.message.tool_calls?.length
           ? { tool_calls: completion.message.tool_calls }
           : {}),

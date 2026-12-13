@@ -145,6 +145,7 @@ export interface ResolvedModel {
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string | null;
+  reasoning?: string;
   name?: string;
   tool_call_id?: string;
   tool_calls?: ToolCall[];

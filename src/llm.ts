@@ -10,10 +10,36 @@ export interface ChatCompletionResponse {
   message: {
     role: "assistant";
     content: string | null;
+    reasoning?: string;
     tool_calls?: ToolCall[];
   };
   usage: TokenUsage;
   finishReason: string | null;
+}
+
+/**
+ * Extracts <think>...</think> blocks if a model embeds thinking inline in content.
+ */
+export function splitThinkTags(rawContent: string | null): {
+  content: string | null;
+  inlineReasoning?: string;
+} {
+  if (!rawContent) return { content: rawContent };
+  const matches: string[] = [];
+  const stripped = rawContent
+    .replace(/<think>([\s\S]*?)<\/think>/gi, (_m, inner: string) => {
+      const trimmed = inner.trim();
+      if (trimmed) matches.push(trimmed);
+      return "";
+    })
+    .trim();
+  if (matches.length === 0) {
+    return { content: rawContent };
+  }
+  return {
+    content: stripped || null,
+    inlineReasoning: matches.join("\n\n"),
+  };
 }
 
 export async function callLocalChatCompletion(params: {
@@ -50,10 +76,13 @@ export async function callLocalChatCompletion(params: {
     headers["Authorization"] = `Bearer ${model.apiKey}`;
   }
 
+  // Strip client-only `reasoning` field before sending back to OpenAI-compatible APIs
+  const wireMessages = messages.map(({ reasoning: _r, ...rest }) => rest);
+
   const body: Record<string, unknown> = {
     ...(model.extraBody ?? {}),
     model: model.modelId,
-    messages,
+    messages: wireMessages,
     stream: false,
   };
   if (tools.length > 0 && model.supportsTools) {
@@ -134,6 +163,7 @@ export async function callLocalChatCompletion(params: {
         role?: string;
         content?: string | null;
         reasoning_content?: string | null;
+        reasoning?: string | null;
         tool_calls?: ToolCall[];
       };
       finish_reason?: string | null;
@@ -157,11 +187,19 @@ export async function callLocalChatCompletion(params: {
     );
   }
 
+  const { content: cleanedContent, inlineReasoning } = splitThinkTags(
+    choice.message.content ?? null,
+  );
+  const reasoningParts = [
+    choice.message.reasoning_content?.trim(),
+    choice.message.reasoning?.trim(),
+    inlineReasoning,
+  ].filter((p): p is string => Boolean(p));
+  const reasoning = reasoningParts.length > 0 ? reasoningParts.join("\n\n") : undefined;
+
   const content =
-    choice.message.content ??
-    (choice.message.tool_calls?.length
-      ? null
-      : (choice.message.reasoning_content ?? null));
+    cleanedContent ??
+    (choice.message.tool_calls?.length ? null : (reasoning ?? null));
 
   const promptTokens = json.usage?.prompt_tokens ?? 0;
   const completionTokens = json.usage?.completion_tokens ?? 0;
@@ -176,6 +214,7 @@ export async function callLocalChatCompletion(params: {
     message: {
       role: "assistant",
       content,
+      ...(reasoning ? { reasoning } : {}),
       tool_calls: choice.message.tool_calls,
     },
     usage: {

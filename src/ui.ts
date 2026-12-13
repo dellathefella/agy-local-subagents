@@ -530,6 +530,37 @@ export function renderDashboardHtml(): string {
     .msg-role.assistant { color: var(--green); }
     .msg-role.tool { color: var(--amber); }
 
+    details.thinking-box {
+      margin: 6px 0 10px;
+      border: 1px solid rgba(167, 139, 250, 0.3);
+      border-radius: 8px;
+      background: rgba(167, 139, 250, 0.06);
+      overflow: hidden;
+    }
+    details.thinking-box summary {
+      cursor: pointer;
+      padding: 7px 11px;
+      font-size: 11.5px;
+      font-weight: 600;
+      font-family: var(--mono);
+      color: #c4b5fd;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+    }
+    details.thinking-box summary:hover {
+      background: rgba(167, 139, 250, 0.12);
+    }
+    details.thinking-box pre {
+      border: none;
+      border-top: 1px solid rgba(167, 139, 250, 0.18);
+      border-radius: 0;
+      background: rgba(6, 9, 18, 0.55);
+      color: #ddd6fe;
+      max-height: 360px;
+    }
+
     pre {
       background: rgba(6, 9, 18, 0.85);
       border: 1px solid var(--border);
@@ -821,7 +852,10 @@ export function renderDashboardHtml(): string {
             <div class="card">
               <div class="card-header">
                 <h2 id="sessionDetailTitle">Session Inspector</h2>
-                <button id="copySessionBtn" class="ghost" style="display:none;" onclick="copyActiveSessionId()">Copy Session ID</button>
+                <div style="display:flex;gap:6px;">
+                  <button id="toggleThinkingBtn" class="ghost" style="display:none;" onclick="toggleAllThinking()">Expand Thinking</button>
+                  <button id="copySessionBtn" class="ghost" style="display:none;" onclick="copyActiveSessionId()">Copy Session ID</button>
+                </div>
               </div>
               <div id="sessionDetail" class="empty-state">Select a session on the left to inspect its full prompt, tool calls, and token usage.</div>
             </div>
@@ -1259,14 +1293,41 @@ export function renderDashboardHtml(): string {
       const s = await r.json();
       document.getElementById("sessionDetailTitle").textContent = s.id + " · " + s.model;
       document.getElementById("copySessionBtn").style.display = "inline-flex";
+
+      const hasThinking = (s.messages || []).some((m) => m.reasoning);
+      const toggleBtn = document.getElementById("toggleThinkingBtn");
+      toggleBtn.style.display = hasThinking ? "inline-flex" : "none";
+      toggleBtn.textContent = "Expand Thinking";
+
+      const cached = s.usage?.cachedTokens || 0;
+      const hitPct = s.usage?.promptTokens ? ((cached / s.usage.promptTokens) * 100).toFixed(1) + "%" : "0.0%";
+      const metaBar = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">' +
+        '<span class="pill blue">' + fmtNum(s.usage?.totalTokens || 0) + ' total tok</span>' +
+        '<span class="pill green">' + fmtNum(cached) + ' cached (' + hitPct + ')</span>' +
+        '<span class="pill">' + (s.traces?.length || 0) + ' tool calls</span>' +
+        (hasThinking ? '<span class="pill purple">thinking traces captured</span>' : '') +
+      '</div>';
+
       const msgs = (s.messages || []).map((m) => {
-        const tc = m.tool_calls ? "\\n[tool_calls]\\n" + JSON.stringify(m.tool_calls, null, 2) : "";
+        const thinkingHtml = m.reasoning
+          ? '<details class="thinking-box"><summary><span>✦ Thinking Trace</span><span class="muted">~' + Math.ceil(m.reasoning.length / 4) + ' tok (' + m.reasoning.length.toLocaleString() + ' chars)</span></summary><pre>' + esc(m.reasoning) + '</pre></details>'
+          : "";
+        const tc = m.tool_calls ? (m.content ? "\\n\\n" : "") + "[tool_calls]\\n" + JSON.stringify(m.tool_calls, null, 2) : "";
+        const bodyText = (m.content || "") + tc;
         return '<div class="msg">' +
           '<div class="msg-role ' + esc(m.role) + '"><span>' + esc(m.role) + (m.name ? " · " + esc(m.name) : "") + '</span></div>' +
-          '<pre style="border:none;padding:0;background:transparent;max-height:320px;">' + esc((m.content || "") + tc) + '</pre>' +
+          thinkingHtml +
+          (bodyText ? '<pre style="border:none;padding:0;background:transparent;max-height:320px;">' + esc(bodyText) + '</pre>' : '') +
         '</div>';
       }).join("");
-      document.getElementById("sessionDetail").innerHTML = msgs || '<div class="empty-state">Empty session</div>';
+      document.getElementById("sessionDetail").innerHTML = metaBar + (msgs || '<div class="empty-state">Empty session</div>');
+    }
+
+    function toggleAllThinking() {
+      const boxes = document.querySelectorAll("#sessionDetail details.thinking-box");
+      const anyClosed = Array.from(boxes).some((b) => !b.open);
+      boxes.forEach((b) => { b.open = anyClosed; });
+      document.getElementById("toggleThinkingBtn").textContent = anyClosed ? "Collapse Thinking" : "Expand Thinking";
     }
 
     function copyActiveSessionId() {
