@@ -17,20 +17,47 @@ export const ALL_TOOLS: ToolName[] = [
   "bash",
 ];
 
+export interface ModelConfig {
+  modelID?: string;
+  name?: string;
+  limit?: {
+    context?: number;
+    output?: number;
+  };
+  capabilities?: {
+    tools?: boolean;
+    input?: string[];
+    output?: string[];
+  };
+  body?: Record<string, unknown>;
+}
+
 export interface ProviderConfig {
+  name?: string;
   baseURL: string;
   apiKey?: string;
   defaultModel?: string;
   headers?: Record<string, string>;
+  timeoutMs?: number;
+  models?: Record<string, ModelConfig>;
 }
 
 export interface LocalSubagentsConfig {
   defaultProvider: string;
   defaultModel: string;
+  smallModel?: string;
   defaultMaxSteps: number;
   defaultTimeoutMs: number;
   providers: Record<string, ProviderConfig>;
-  agents?: Record<string, Partial<AgentFrontmatter> & { prompt?: string }>;
+  agents?: Record<
+    string,
+    Partial<AgentFrontmatter> & {
+      prompt?: string;
+      steps?: number;
+      disable?: boolean;
+    }
+  >;
+  loadedOpenCodeConfigs?: string[];
 }
 
 export interface AgentFrontmatter {
@@ -55,16 +82,21 @@ export interface AgentDefinition {
   maxTokens?: number;
   tools: Record<ToolName, boolean>;
   systemPrompt: string;
-  source: "builtin" | "global" | "workspace" | "config";
+  source: "builtin" | "opencode" | "global" | "workspace" | "config";
   sourcePath?: string;
 }
 
 export interface ResolvedModel {
   providerName: string;
+  modelKey: string;
   modelId: string;
   baseURL: string;
   apiKey?: string;
   headers?: Record<string, string>;
+  timeoutMs?: number;
+  supportsTools: boolean;
+  maxOutputTokens?: number;
+  extraBody?: Record<string, unknown>;
 }
 
 export interface ChatMessage {

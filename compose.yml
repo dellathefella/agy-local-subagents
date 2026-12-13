@@ -1,0 +1,19 @@
+services:
+  agy-local-subagents:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: localhost/agy-local-subagents:latest
+    container_name: agy-local-subagents
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      - MCP_TRANSPORT=http
+      - MCP_HOST=127.0.0.1
+      - MCP_PORT=3845
+      - OPENCODE_CONFIG_DIR=/root/.config/opencode
+    volumes:
+      - ${HOME}/.config/opencode:/root/.config/opencode:ro
+      - ${HOME}/.config/agy-local-subagents:/root/.config/agy-local-subagents:rw
+      - ${HOME}:${HOME}:rw
+      - /mnt/c/Users:/mnt/c/Users:rw

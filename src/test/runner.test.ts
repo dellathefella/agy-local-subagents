@@ -7,7 +7,8 @@ import path from "node:path";
 import { runLocalSubagent } from "../runner.js";
 import { executeWorkspaceTool } from "../tools.js";
 import { discoverAgents } from "../agents.js";
-import { loadConfig } from "../config.js";
+import { loadConfig, resolveModel } from "../config.js";
+import { stripJsonComments } from "../opencode.js";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -186,6 +187,9 @@ test("end-to-end multi-step tool loop and session resume against mock OpenAI ser
   const address = server.address();
   assert.ok(address && typeof address === "object");
 
+  const prevOpenCodeDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = workspace;
+
   try {
     fs.writeFileSync(
       path.join(workspace, ".agy-local-agents.json"),
@@ -231,8 +235,83 @@ test("end-to-end multi-step tool loop and session resume against mock OpenAI ser
     assert.equal(second.sessionId, first.sessionId);
     assert.match(second.output, /84/);
   } finally {
+    if (prevOpenCodeDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevOpenCodeDir;
     server.close();
     fs.rmSync(workspace, { recursive: true, force: true });
     fs.rmSync(sessionsDir, { recursive: true, force: true });
+  }
+});
+
+test("parses opencode.jsonc providers, model aliases, extra body params, and disabled agents", () => {
+  const dir = makeTempDir("agy-opencode-cfg-");
+  try {
+    const jsonc = `{
+      // OpenCode JSONC comment
+      "model": "custom-vllm/my-model-fast",
+      "small_model": "custom-vllm/my-model-fast",
+      "providers": {
+        "custom-vllm": {
+          "name": "Custom vLLM",
+          "settings": {
+            "baseURL": "http://127.0.0.1:9999/v1",
+            "apiKey": "secret-key",
+            "timeout": false,
+          },
+          "models": {
+            "my-model-fast": {
+              "modelID": "my-real-model-id",
+              "limit": { "output": 16384 },
+              "capabilities": { "tools": true },
+              "body": {
+                "temperature": 0.6,
+                "chat_template_kwargs": { "enable_thinking": false },
+              },
+            },
+          },
+        },
+      },
+      "agents": {
+        "explore": { "disable": true },
+        "fast-worker": {
+          "description": "Fast local worker",
+          "mode": "subagent",
+          "steps": 25,
+          "model": "custom-vllm/my-model-fast",
+        },
+      },
+    }`;
+
+    assert.doesNotThrow(() => JSON.parse(stripJsonComments(jsonc)));
+    fs.writeFileSync(path.join(dir, "opencode.jsonc"), jsonc, "utf8");
+
+    const prevDir = process.env.OPENCODE_CONFIG_DIR;
+    process.env.OPENCODE_CONFIG_DIR = dir;
+    try {
+      const config = loadConfig(dir);
+      const resolved = resolveModel("custom-vllm/my-model-fast", config);
+      assert.equal(resolved.providerName, "custom-vllm");
+      assert.equal(resolved.modelId, "my-real-model-id");
+      assert.equal(resolved.baseURL, "http://127.0.0.1:9999/v1");
+      assert.equal(resolved.apiKey, "secret-key");
+      assert.equal(resolved.maxOutputTokens, 16384);
+      assert.equal(resolved.supportsTools, true);
+      assert.deepEqual(resolved.extraBody, {
+        temperature: 0.6,
+        chat_template_kwargs: { enable_thinking: false },
+      });
+
+      const agents = discoverAgents(config, dir);
+      assert.equal(agents.has("explore"), false);
+      const worker = agents.get("fast-worker");
+      assert.ok(worker);
+      assert.equal(worker.maxSteps, 25);
+      assert.equal(worker.model, "custom-vllm/my-model-fast");
+    } finally {
+      if (prevDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+      else process.env.OPENCODE_CONFIG_DIR = prevDir;
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

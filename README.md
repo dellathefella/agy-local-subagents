@@ -109,3 +109,49 @@ node dist/cli.js run explore "Summarize the architecture of src/"
 ```bash
 npm run build && npm test
 ```
+
+## Native OpenCode Config Integration
+
+`agy-local-subagents` automatically loads your existing OpenCode configuration in this order:
+1. `~/.config/opencode/opencode.jsonc` & `~/.config/opencode/opencode.json` (or `OPENCODE_CONFIG_DIR`)
+2. Workspace `opencode.jsonc` / `opencode.json`
+3. `~/.config/agy-local-subagents/config.json` and workspace `.agy-local-agents.json`
+
+It inherits OpenCode's `providers` (`baseURL`, `apiKey`, `timeout`, per-model `modelID` aliases, `limit.output`, `capabilities.tools`, and `body` parameters like `chat_template_kwargs`), default `model` / `small_model`, and `agents` (including `steps` and `disable`).
+
+## Running with Podman (WSL / Linux)
+
+Deploy as a persistent Streamable HTTP MCP server in WSL using Podman:
+
+```bash
+chmod +x deploy/podman-deploy.sh
+./deploy/podman-deploy.sh
+```
+
+Or with `podman compose`:
+
+```bash
+podman compose up -d --build
+```
+
+Then point Antigravity (`~/.gemini/config/mcp_config.json`) at the deployed Streamable HTTP endpoint:
+
+```json
+{
+  "mcpServers": {
+    "local-subagents": {
+      "url": "http://127.0.0.1:3845/mcp"
+    }
+  }
+}
+```
+
+You can also run it ephemerally over stdio via Podman:
+
+```bash
+podman run --rm -i --network=host \
+  -v ~/.config/opencode:/root/.config/opencode:ro \
+  -v ~/.config/agy-local-subagents:/root/.config/agy-local-subagents:rw \
+  -v "$HOME:$HOME:rw" \
+  localhost/agy-local-subagents:latest serve
+```

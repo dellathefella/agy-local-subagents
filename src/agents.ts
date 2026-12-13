@@ -213,6 +213,10 @@ export function discoverAgents(
 
   if (config.agents) {
     for (const [name, spec] of Object.entries(config.agents)) {
+      if (spec.disable === true) {
+        agents.delete(name);
+        continue;
+      }
       const existing = agents.get(name);
       agents.set(name, {
         name,
@@ -221,7 +225,11 @@ export function discoverAgents(
         mode: spec.mode ?? existing?.mode ?? "subagent",
         model: spec.model ?? existing?.model ?? config.defaultModel,
         temperature: spec.temperature ?? existing?.temperature,
-        maxSteps: spec.maxSteps ?? existing?.maxSteps ?? config.defaultMaxSteps,
+        maxSteps:
+          spec.maxSteps ??
+          spec.steps ??
+          existing?.maxSteps ??
+          config.defaultMaxSteps,
         maxTokens: spec.maxTokens ?? existing?.maxTokens,
         tools: spec.tools
           ? makeToolMap(spec.tools, true)
@@ -229,8 +237,17 @@ export function discoverAgents(
         systemPrompt:
           spec.prompt ??
           existing?.systemPrompt ??
-          `You are the "${name}" local subagent.`,
-        source: "config",
+          [
+            `You are the "${name}" local subagent.`,
+            spec.description ? `Role: ${spec.description}` : "",
+            "Use your workspace tools (`read`, `grep`, `glob`, `list`, `edit`, `write`, `bash` as permitted) to complete the delegated task thoroughly and concisely.",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        source:
+          (config.loadedOpenCodeConfigs?.length ?? 0) > 0 && !existing
+            ? "opencode"
+            : "config",
       });
     }
   }

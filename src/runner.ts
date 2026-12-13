@@ -49,9 +49,12 @@ export async function runLocalSubagent(
     1,
     options.maxStepsOverride ?? agent.maxSteps ?? config.defaultMaxSteps,
   );
-  const timeoutMs = options.timeoutMs ?? config.defaultTimeoutMs;
+  const timeoutMs =
+    options.timeoutMs ?? resolvedModel.timeoutMs ?? config.defaultTimeoutMs;
   const temperature = options.temperatureOverride ?? agent.temperature;
-  const enabledTools = getEnabledToolSchemas(agent.tools);
+  const enabledTools = resolvedModel.supportsTools
+    ? getEnabledToolSchemas(agent.tools)
+    : [];
 
   let session: SubagentSession;
   if (options.sessionId) {

@@ -1,7 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { LocalSubagentsConfig, ProviderConfig, ResolvedModel } from "./types.js";
+import { loadOpenCodeOverlay } from "./opencode.js";
+import type {
+  LocalSubagentsConfig,
+  ModelConfig,
+  ProviderConfig,
+  ResolvedModel,
+} from "./types.js";
 
 export const GLOBAL_CONFIG_DIR = path.join(
   os.homedir(),
@@ -46,17 +52,19 @@ export function normalizeOpenAIBaseURL(raw: string): string {
 
 export function getDefaultConfig(): LocalSubagentsConfig {
   return {
-    defaultProvider: process.env.AGY_LOCAL_PROVIDER || "ollama",
-    defaultModel:
-      process.env.AGY_LOCAL_MODEL || "ollama/qwen2.5-coder:14b",
+    defaultProvider: "ollama",
+    defaultModel: "ollama/qwen2.5-coder:14b",
     defaultMaxSteps: Number(process.env.AGY_LOCAL_MAX_STEPS || 15),
-    defaultTimeoutMs: Number(process.env.AGY_LOCAL_TIMEOUT_MS || 120_000),
+    defaultTimeoutMs: Number(process.env.AGY_LOCAL_TIMEOUT_MS || 300_000),
     providers: structuredClone(DEFAULT_PROVIDERS),
     agents: {},
+    loadedOpenCodeConfigs: [],
   };
 }
 
-function readJsonIfExists(filePath: string): Partial<LocalSubagentsConfig> | null {
+function readJsonIfExists(
+  filePath: string,
+): Partial<LocalSubagentsConfig> | null {
   try {
     if (!fs.existsSync(filePath)) return null;
     const content = fs.readFileSync(filePath, "utf8");
@@ -64,6 +72,25 @@ function readJsonIfExists(filePath: string): Partial<LocalSubagentsConfig> | nul
   } catch {
     return null;
   }
+}
+
+function mergeProviders(
+  base: Record<string, ProviderConfig>,
+  override?: Record<string, ProviderConfig>,
+): Record<string, ProviderConfig> {
+  if (!override) return base;
+  const merged: Record<string, ProviderConfig> = { ...base };
+  for (const [k, v] of Object.entries(override)) {
+    merged[k] = {
+      ...(merged[k] ?? {}),
+      ...v,
+      models: {
+        ...(merged[k]?.models ?? {}),
+        ...(v.models ?? {}),
+      },
+    };
+  }
+  return merged;
 }
 
 function mergeConfig(
@@ -74,31 +101,40 @@ function mergeConfig(
   return {
     defaultProvider: override.defaultProvider ?? base.defaultProvider,
     defaultModel: override.defaultModel ?? base.defaultModel,
+    smallModel: override.smallModel ?? base.smallModel,
     defaultMaxSteps: override.defaultMaxSteps ?? base.defaultMaxSteps,
     defaultTimeoutMs: override.defaultTimeoutMs ?? base.defaultTimeoutMs,
-    providers: {
-      ...base.providers,
-      ...(override.providers ?? {}),
-    },
+    providers: mergeProviders(base.providers, override.providers),
     agents: {
       ...(base.agents ?? {}),
       ...(override.agents ?? {}),
     },
+    loadedOpenCodeConfigs:
+      override.loadedOpenCodeConfigs ?? base.loadedOpenCodeConfigs,
   };
 }
 
 /**
  * Loads configuration with precedence:
- *   defaults < global (~/.config/agy-local-subagents/config.json)
- *   < workspace (.agy-local-agents.json or .agents/local-agents.json)
+ *   1. Built-in defaults (ollama, lmstudio, vllm, llamacpp)
+ *   2. OpenCode config (~/.config/opencode/opencode.jsonc & .json + workspace)
+ *   3. Global agy-local-subagents config (~/.config/agy-local-subagents/config.json)
+ *   4. Workspace config (.agy-local-agents.json or .agents/local-agents.json)
+ *   5. Explicit environment variable overrides (AGY_LOCAL_PROVIDER, AGY_LOCAL_MODEL)
  */
 export function loadConfig(workingDir?: string): LocalSubagentsConfig {
   let config = getDefaultConfig();
 
-  // Global config
+  // OpenCode config as basis
+  const { overlay: openCodeOverlay, loadedPaths } =
+    loadOpenCodeOverlay(workingDir);
+  config = mergeConfig(config, openCodeOverlay);
+  config.loadedOpenCodeConfigs = loadedPaths;
+
+  // Global agy-local-subagents config
   config = mergeConfig(config, readJsonIfExists(GLOBAL_CONFIG_FILE));
 
-  // Workspace config (check workingDir)
+  // Workspace config
   if (workingDir) {
     const candidates = [
       path.join(workingDir, ".agy-local-agents.json"),
@@ -109,14 +145,23 @@ export function loadConfig(workingDir?: string): LocalSubagentsConfig {
     }
   }
 
+  // Env overrides (highest priority if explicitly set)
+  if (process.env.AGY_LOCAL_PROVIDER) {
+    config.defaultProvider = process.env.AGY_LOCAL_PROVIDER;
+  }
+  if (process.env.AGY_LOCAL_MODEL) {
+    config.defaultModel = process.env.AGY_LOCAL_MODEL;
+  }
+
   return config;
 }
 
 /**
  * Resolves an OpenCode-style model string such as:
+ *   - "mlx/ddalcu/DeepSeek-V4.1-Flash-1017-MLX-Serve-iQ-MLX-3.0bpw"
+ *   - "heteroclifford-o1/heteroclifford-27b-o1-fast" (resolves alias -> modelID + body)
+ *   - "arcflash-b60/qwen3.8-27b"
  *   - "ollama/qwen2.5-coder:14b"
- *   - "lmstudio/gemma-4-26b"
- *   - "qwen2.5-coder:14b" (uses config.defaultProvider)
  */
 export function resolveModel(
   modelSpec: string,
@@ -126,13 +171,13 @@ export function resolveModel(
   const slashIdx = trimmed.indexOf("/");
 
   let providerName = config.defaultProvider;
-  let modelId = trimmed;
+  let modelKey = trimmed;
 
   if (slashIdx > 0) {
     const maybeProvider = trimmed.slice(0, slashIdx);
     if (config.providers[maybeProvider]) {
       providerName = maybeProvider;
-      modelId = trimmed.slice(slashIdx + 1);
+      modelKey = trimmed.slice(slashIdx + 1);
     }
   }
 
@@ -144,11 +189,20 @@ export function resolveModel(
     );
   }
 
+  const resolvedKey = modelKey || provider.defaultModel || "local-model";
+  const modelMeta: ModelConfig | undefined = provider.models?.[resolvedKey];
+  const modelId = modelMeta?.modelID || resolvedKey;
+
   return {
     providerName,
-    modelId: modelId || provider.defaultModel || "local-model",
+    modelKey: resolvedKey,
+    modelId,
     baseURL: normalizeOpenAIBaseURL(provider.baseURL),
     apiKey: provider.apiKey,
     headers: provider.headers,
+    timeoutMs: provider.timeoutMs,
+    supportsTools: modelMeta?.capabilities?.tools !== false,
+    maxOutputTokens: modelMeta?.limit?.output,
+    extraBody: modelMeta?.body,
   };
 }

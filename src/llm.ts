@@ -36,16 +36,21 @@ export async function callLocalChatCompletion(params: {
   }
 
   const body: Record<string, unknown> = {
+    ...(model.extraBody ?? {}),
     model: model.modelId,
     messages,
     stream: false,
   };
-  if (tools.length > 0) {
+  if (tools.length > 0 && model.supportsTools) {
     body.tools = tools;
     body.tool_choice = "auto";
   }
   if (temperature !== undefined) body.temperature = temperature;
-  if (maxTokens !== undefined) body.max_tokens = maxTokens;
+  if (maxTokens !== undefined) {
+    body.max_tokens = maxTokens;
+  } else if (model.maxOutputTokens !== undefined && body.max_tokens === undefined) {
+    body.max_tokens = model.maxOutputTokens;
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -80,6 +85,7 @@ export async function callLocalChatCompletion(params: {
       message?: {
         role?: string;
         content?: string | null;
+        reasoning_content?: string | null;
         tool_calls?: ToolCall[];
       };
       finish_reason?: string | null;
@@ -98,10 +104,16 @@ export async function callLocalChatCompletion(params: {
     );
   }
 
+  const content =
+    choice.message.content ??
+    (choice.message.tool_calls?.length
+      ? null
+      : (choice.message.reasoning_content ?? null));
+
   return {
     message: {
       role: "assistant",
-      content: choice.message.content ?? null,
+      content,
       tool_calls: choice.message.tool_calls,
     },
     usage: {

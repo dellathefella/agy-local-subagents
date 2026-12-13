@@ -3,20 +3,21 @@ import { loadConfig } from "./config.js";
 import { discoverAgents } from "./agents.js";
 import { probeLocalModels } from "./llm.js";
 import { runLocalSubagent } from "./runner.js";
-import { startStdioServer } from "./server.js";
+import { startHttpServer, startStdioServer } from "./server.js";
 
 function printHelp(): void {
   console.error(`agy-local-subagents — OpenCode-style local model subagent delegation for Antigravity (agy)
 
 Usage:
-  agy-local-subagents serve                          Start MCP server over stdio (default)
+  agy-local-subagents serve [--http] [--host 127.0.0.1] [--port 3845]
+                                                     Start MCP server (stdio by default, or Streamable HTTP with --http)
   agy-local-subagents agents [--dir <path>]          List discovered local subagents
   agy-local-subagents models [--dir <path>]          Probe configured local model servers
   agy-local-subagents run <agent> "<prompt>" [opts]  Run a local subagent directly from the CLI
 
 Options for 'run':
   --dir <path>       Workspace directory (default: cwd)
-  --model <spec>     Override model (e.g. ollama/qwen2.5-coder:14b)
+  --model <spec>     Override model (e.g. heteroclifford-o1/heteroclifford-27b-o1-fast)
   --session <id>     Resume an existing session
   --max-steps <n>    Override max tool-use steps
 `);
@@ -32,7 +33,14 @@ async function main(): Promise<void> {
   const [, , cmd = "serve", ...rest] = process.argv;
 
   if (cmd === "serve") {
-    await startStdioServer();
+    const useHttp = rest.includes("--http") || process.env.MCP_TRANSPORT === "http";
+    if (useHttp) {
+      const host = getFlag(rest, "--host") || process.env.MCP_HOST || "127.0.0.1";
+      const port = Number(getFlag(rest, "--port") || process.env.MCP_PORT || 3845);
+      await startHttpServer(host, port);
+    } else {
+      await startStdioServer();
+    }
     return;
   }
 
