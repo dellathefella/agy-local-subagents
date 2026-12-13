@@ -32,7 +32,11 @@ export function renderDashboardHtml(): string {
       --sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
 
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.28) transparent; }
+    *::-webkit-scrollbar { width: 8px; height: 8px; }
+    *::-webkit-scrollbar-track { background: transparent; }
+    *::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.25); border-radius: 999px; }
+    *::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.42); }
     html, body { height: 100%; }
     body {
       margin: 0;
@@ -514,6 +518,7 @@ export function renderDashboardHtml(): string {
       margin-bottom: 12px;
       border: 1px solid var(--border);
       background: rgba(10, 15, 28, 0.72);
+      text-align: left;
     }
     .msg.role-user {
       background: linear-gradient(180deg, rgba(56, 189, 248, 0.08), rgba(10, 15, 28, 0.78));
@@ -710,6 +715,7 @@ export function renderDashboardHtml(): string {
       white-space: pre-wrap;
       word-break: break-word;
       color: var(--text-soft);
+      text-align: left;
     }
 
     .chart-wrap { width: 100%; overflow-x: auto; }
@@ -865,7 +871,7 @@ export function renderDashboardHtml(): string {
               <span class="pill">auto-polling 2s</span>
             </div>
             <div id="slotsStrip" class="slots-grid"></div>
-            <div id="activeTasksContainer" class="empty-state">No active subagents running right now.</div>
+            <div id="activeTasksContainer"><div class="empty-state">No active subagents running right now.</div></div>
           </div>
 
           <div class="card">
@@ -897,7 +903,7 @@ export function renderDashboardHtml(): string {
             <div class="card-header">
               <h2>Recent Tasks</h2>
             </div>
-            <div id="recentTasksContainer" class="empty-state">No recent tasks in this container session yet.</div>
+            <div id="recentTasksContainer"><div class="empty-state">No recent tasks in this container session yet.</div></div>
           </div>
         </section>
 
@@ -993,7 +999,9 @@ export function renderDashboardHtml(): string {
                   <button id="copySessionBtn" class="ghost" style="display:none;" onclick="copyActiveSessionId()">Copy Session ID</button>
                 </div>
               </div>
-              <div id="sessionDetail" class="empty-state">Select a session on the left to inspect its full prompt, tool calls, and token usage.</div>
+              <div id="sessionDetail">
+                <div class="empty-state">Select a session on the left to inspect its full prompt, tool calls, and token usage.</div>
+              </div>
             </div>
           </div>
         </section>
