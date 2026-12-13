@@ -7,7 +7,11 @@ import { loadConfig, redactConfig, saveConfigPatch } from "./config.js";
 import { discoverAgents } from "./agents.js";
 import { probeLocalModels } from "./llm.js";
 import { runLocalSubagent } from "./runner.js";
-import { listSessions, loadSession } from "./sessions.js";
+import {
+  getHistoricalMetrics,
+  listSessions,
+  loadSession,
+} from "./sessions.js";
 import {
   cancelTask,
   getActiveTaskCount,
@@ -23,12 +27,17 @@ function formatDelegateResult(res: DelegateResult): string {
     res.cancelled ? "cancelled" : "",
   ].filter(Boolean);
   const flagSuffix = flags.length ? ` (${flags.join(", ")})` : "";
+  const cached = res.usage.cachedTokens ?? 0;
+  const cachePct =
+    res.usage.promptTokens > 0
+      ? ` (${Math.round((cached / res.usage.promptTokens) * 100)}% cached)`
+      : "";
   const lines = [
     res.output,
     "",
     "---",
     `session_id: ${res.sessionId}`,
-    `agent: ${res.agentName} | model: ${res.provider}/${res.model} | steps: ${res.stepsUsed}${flagSuffix} | tools: ${res.toolCalls.length} | tokens: ${res.usage.totalTokens} | duration: ${res.durationMs}ms`,
+    `agent: ${res.agentName} | model: ${res.provider}/${res.model} | steps: ${res.stepsUsed}${flagSuffix} | tools: ${res.toolCalls.length} | tokens: ${res.usage.totalTokens}${cachePct} | duration: ${res.durationMs}ms`,
   ];
   return lines.join("\n");
 }
@@ -479,6 +488,24 @@ export function createMcpServer(): McpServer {
     },
   );
 
+  server.tool(
+    "get_local_metrics",
+    "Get historical token usage (prompt, completion, total, cached tokens) and KV cache hit ratio aggregated across all saved local subagent sessions, broken down by model and chronological session history.",
+    {
+      limit: z.number().int().min(1).max(200).optional().default(60),
+    },
+    async ({ limit }) => {
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(getHistoricalMetrics(limit), null, 2),
+          },
+        ],
+      };
+    },
+  );
+
   return server;
 }
 
@@ -495,9 +522,22 @@ export async function startHttpServer(
   const httpServer = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || host}`);
 
-    if ((url.pathname === "/" || url.pathname === "/index.html") && req.method === "GET") {
+    if (
+      (url.pathname === "/" || url.pathname === "/index.html") &&
+      (req.method === "GET" || req.method === "HEAD")
+    ) {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(renderDashboardHtml());
+      res.end(req.method === "HEAD" ? undefined : renderDashboardHtml());
+      return;
+    }
+
+    if (url.pathname === "/api/metrics" && req.method === "GET") {
+      const limit = Math.min(
+        200,
+        Math.max(1, Number(url.searchParams.get("limit") || 60)),
+      );
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(getHistoricalMetrics(limit)));
       return;
     }
 

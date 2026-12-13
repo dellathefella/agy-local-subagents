@@ -262,6 +262,51 @@ export function renderDashboardHtml(): string {
     .msg-role.user { color: var(--accent); }
     .msg-role.assistant { color: var(--green); }
     .msg-role.tool { color: var(--amber); }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .kpi-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .kpi-value {
+      font-size: 24px;
+      font-weight: 700;
+      font-family: var(--mono);
+      color: var(--text);
+    }
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--mono);
+      margin-top: 4px;
+    }
+    .chart-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+    .legend {
+      display: flex;
+      gap: 16px;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
     .toast {
       position: fixed;
       bottom: 20px;
@@ -293,6 +338,7 @@ export function renderDashboardHtml(): string {
 
   <nav>
     <button class="tab active" data-tab="tasks">Live Tasks</button>
+    <button class="tab" data-tab="metrics">Usage &amp; Cache</button>
     <button class="tab" data-tab="models">Models &amp; Agents</button>
     <button class="tab" data-tab="sessions">Sessions</button>
     <button class="tab" data-tab="config">Config</button>
@@ -334,6 +380,51 @@ export function renderDashboardHtml(): string {
       <div class="card">
         <h2>Recent Tasks</h2>
         <div id="recentTasksContainer" class="muted">No recent tasks yet.</div>
+      </div>
+    </section>
+
+    <!-- USAGE & CACHE METRICS TAB -->
+    <section id="tab-metrics" class="section">
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Total Tokens</div>
+          <div class="kpi-value" id="kpiTotalTokens">0</div>
+          <div class="kpi-sub" id="kpiSessionsCount">0 sessions · 0 tool calls</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Prompt / Completion</div>
+          <div class="kpi-value" id="kpiPromptComp">0 / 0</div>
+          <div class="kpi-sub">input vs generated tokens</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Cached Prompt Tokens</div>
+          <div class="kpi-value" id="kpiCachedTokens" style="color:var(--green);">0</div>
+          <div class="kpi-sub">KV prefix cache hits</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Overall Cache Hit Ratio</div>
+          <div class="kpi-value" id="kpiCacheRatio" style="color:var(--accent);">0.0%</div>
+          <div class="kpi-sub">cached / total prompt tokens</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Historical Token Usage &amp; Cache Hit Ratio (Recent Sessions)</span>
+          <button onclick="loadMetrics()">Refresh</button>
+        </h2>
+        <div class="legend">
+          <span><i class="swatch" style="background:#10b981;"></i>Cached Prompt</span>
+          <span><i class="swatch" style="background:#38bdf8;"></i>Uncached Prompt</span>
+          <span><i class="swatch" style="background:#a78bfa;"></i>Completion</span>
+          <span><i class="swatch" style="background:#f59e0b;border-radius:50%;"></i>Cache Hit %</span>
+        </div>
+        <div id="metricsChart" class="chart-wrap muted">Loading historical metrics...</div>
+      </div>
+
+      <div class="card">
+        <h2>Usage &amp; Cache Hit Ratio by Model</h2>
+        <div id="metricsByModel" class="muted">Loading...</div>
       </div>
     </section>
 
@@ -450,6 +541,7 @@ export function renderDashboardHtml(): string {
         document.querySelectorAll(".section").forEach((s) => s.classList.remove("active"));
         btn.classList.add("active");
         document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+        if (btn.dataset.tab === "metrics") loadMetrics();
         if (btn.dataset.tab === "models") { loadAgents(); loadModels(); }
         if (btn.dataset.tab === "sessions") loadSessions();
         if (btn.dataset.tab === "config") loadConfig();
@@ -514,6 +606,108 @@ export function renderDashboardHtml(): string {
       const d = await r.json();
       toast(d.message || "Cancellation sent");
       loadTasks();
+    }
+
+    const fmtNum = (n) => Number(n || 0).toLocaleString();
+    const fmtPct = (r) => (Number(r || 0) * 100).toFixed(1) + "%";
+
+    async function loadMetrics() {
+      const r = await fetch("/api/metrics?limit=40");
+      const d = await r.json();
+      const t = d.totals || {};
+      document.getElementById("kpiTotalTokens").textContent = fmtNum(t.totalTokens);
+      document.getElementById("kpiSessionsCount").textContent = fmtNum(t.sessions) + " sessions · " + fmtNum(t.toolCalls) + " tool calls";
+      document.getElementById("kpiPromptComp").textContent = fmtNum(t.promptTokens) + " / " + fmtNum(t.completionTokens);
+      document.getElementById("kpiCachedTokens").textContent = fmtNum(t.cachedTokens);
+      document.getElementById("kpiCacheRatio").textContent = fmtPct(t.cacheHitRatio);
+
+      // Render inline SVG stacked bar chart + cache hit % polyline
+      const hist = d.history || [];
+      if (!hist.length) {
+        document.getElementById("metricsChart").innerHTML = '<div class="muted">No historical session usage yet. Run a local subagent to populate charts.</div>';
+      } else {
+        const W = Math.max(640, hist.length * 36 + 80);
+        const H = 220;
+        const padL = 56, padR = 46, padT = 16, padB = 34;
+        const plotW = W - padL - padR;
+        const plotH = H - padT - padB;
+        const maxTok = Math.max(100, ...hist.map((h) => h.totalTokens || 0));
+        const stepX = plotW / hist.length;
+        const barW = Math.max(10, Math.min(24, stepX - 8));
+
+        let bars = "";
+        const linePts = [];
+        hist.forEach((h, i) => {
+          const x = padL + i * stepX + (stepX - barW) / 2;
+          const cached = Math.min(h.cachedTokens || 0, h.promptTokens || 0);
+          const uncached = Math.max(0, (h.promptTokens || 0) - cached);
+          const comp = h.completionTokens || 0;
+
+          const hCached = (cached / maxTok) * plotH;
+          const hUncached = (uncached / maxTok) * plotH;
+          const hComp = (comp / maxTok) * plotH;
+
+          let y = padT + plotH;
+          const tip = esc(h.sessionId + " (" + h.model + ")\\nTotal: " + fmtNum(h.totalTokens) + " tok | Cached: " + fmtNum(cached) + " (" + fmtPct(h.cacheHitRatio) + ")");
+          if (hCached > 0) {
+            y -= hCached;
+            bars += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + hCached.toFixed(1) + '" fill="#10b981"><title>' + tip + '</title></rect>';
+          }
+          if (hUncached > 0) {
+            y -= hUncached;
+            bars += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + hUncached.toFixed(1) + '" fill="#38bdf8"><title>' + tip + '</title></rect>';
+          }
+          if (hComp > 0) {
+            y -= hComp;
+            bars += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + hComp.toFixed(1) + '" fill="#a78bfa"><title>' + tip + '</title></rect>';
+          }
+
+          const cx = x + barW / 2;
+          const cy = padT + plotH - (h.cacheHitRatio || 0) * plotH;
+          linePts.push(cx.toFixed(1) + "," + cy.toFixed(1));
+          bars += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="3.5" fill="#f59e0b"><title>' + tip + '</title></circle>';
+
+          const label = h.sessionId.slice(-6);
+          bars += '<text x="' + cx.toFixed(1) + '" y="' + (H - 10) + '" fill="#8b9bb4" font-size="9" font-family="monospace" text-anchor="middle">' + esc(label) + '</text>';
+        });
+
+        const grid = [0, 0.5, 1].map((frac) => {
+          const gy = padT + plotH - frac * plotH;
+          const tokLbl = Math.round(frac * maxTok).toLocaleString();
+          const pctLbl = Math.round(frac * 100) + "%";
+          return '<line x1="' + padL + '" y1="' + gy.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + gy.toFixed(1) + '" stroke="#253047" stroke-dasharray="3 3" />' +
+            '<text x="' + (padL - 6) + '" y="' + (gy + 3).toFixed(1) + '" fill="#8b9bb4" font-size="10" font-family="monospace" text-anchor="end">' + tokLbl + '</text>' +
+            '<text x="' + (W - padR + 6) + '" y="' + (gy + 3).toFixed(1) + '" fill="#f59e0b" font-size="10" font-family="monospace" text-anchor="start">' + pctLbl + '</text>';
+        }).join("");
+
+        const poly = linePts.length > 1
+          ? '<polyline fill="none" stroke="#f59e0b" stroke-width="2" points="' + linePts.join(" ") + '" />'
+          : "";
+
+        document.getElementById("metricsChart").innerHTML =
+          '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' + grid + bars + poly + '</svg>';
+      }
+
+      // Per-model breakdown table
+      const models = d.byModel || [];
+      if (!models.length) {
+        document.getElementById("metricsByModel").innerHTML = '<div class="muted">No model usage recorded yet.</div>';
+      } else {
+        const rows = models.map((m) => {
+          const pct = Math.round((m.cacheHitRatio || 0) * 100);
+          return '<tr>' +
+            '<td class="mono"><strong>' + esc(m.model) + '</strong></td>' +
+            '<td class="mono">' + m.sessions + '</td>' +
+            '<td class="mono">' + fmtNum(m.promptTokens) + '</td>' +
+            '<td class="mono">' + fmtNum(m.completionTokens) + '</td>' +
+            '<td class="mono">' + fmtNum(m.totalTokens) + '</td>' +
+            '<td class="mono" style="color:var(--green);">' + fmtNum(m.cachedTokens) + '</td>' +
+            '<td><div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%;background:#10b981;"></div></div><span class="mono">' + fmtPct(m.cacheHitRatio) + '</span></td>' +
+          '</tr>';
+        }).join("");
+        document.getElementById("metricsByModel").innerHTML =
+          '<table><thead><tr><th>Model</th><th>Sessions</th><th>Prompt</th><th>Completion</th><th>Total</th><th>Cached</th><th>Cache Hit %</th></tr></thead><tbody>' + rows + '</tbody></table>';
+      }
     }
 
     async function loadAgents() {

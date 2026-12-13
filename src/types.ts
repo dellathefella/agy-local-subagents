@@ -158,6 +158,16 @@ export interface TokenUsage {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  cachedTokens?: number;
+}
+
+export interface UsageHistoryPoint {
+  timestamp: string;
+  step: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedTokens: number;
 }
 
 export interface SubagentSession {
@@ -170,6 +180,7 @@ export interface SubagentSession {
   messages: ChatMessage[];
   traces: ToolCallTrace[];
   usage: TokenUsage;
+  usageHistory?: UsageHistoryPoint[];
 }
 
 export interface DelegateOptions {

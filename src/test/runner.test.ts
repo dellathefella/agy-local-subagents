@@ -10,7 +10,7 @@ import { discoverAgents } from "../agents.js";
 import { loadConfig, resolveModel, saveConfigPatch } from "../config.js";
 import { stripJsonComments } from "../opencode.js";
 import { cancelTask, listActiveTasks } from "../registry.js";
-import { loadSession } from "../sessions.js";
+import { getHistoricalMetrics, loadSession, saveSession } from "../sessions.js";
 import { startHttpServer } from "../server.js";
 
 function makeTempDir(prefix: string): string {
@@ -621,5 +621,60 @@ test("serves Web UI dashboard and REST API endpoints over HTTP", async () => {
     }
   } finally {
     srv.close();
+  }
+});
+
+test("aggregates historical token usage and KV cache hit ratio across sessions", () => {
+  const dir = makeTempDir("agy-metrics-");
+  try {
+    saveSession(
+      {
+        id: "s-1",
+        agentName: "heteroclifford",
+        model: "heteroclifford-o1/heteroclifford-27b-o1",
+        workingDir: "/tmp",
+        createdAt: "2026-12-13T10:00:00Z",
+        updatedAt: "2026-12-13T10:01:00Z",
+        messages: [],
+        traces: [],
+        usage: {
+          promptTokens: 1000,
+          completionTokens: 200,
+          totalTokens: 1200,
+          cachedTokens: 750,
+        },
+      },
+      dir,
+    );
+    saveSession(
+      {
+        id: "s-2",
+        agentName: "coder",
+        model: "mlx/deepseek",
+        workingDir: "/tmp",
+        createdAt: "2026-12-13T10:02:00Z",
+        updatedAt: "2026-12-13T10:03:00Z",
+        messages: [],
+        traces: [],
+        usage: {
+          promptTokens: 1000,
+          completionTokens: 300,
+          totalTokens: 1300,
+          cachedTokens: 250,
+        },
+      },
+      dir,
+    );
+
+    const metrics = getHistoricalMetrics(20, dir);
+    assert.equal(metrics.totals.sessions, 2);
+    assert.equal(metrics.totals.totalTokens, 2500);
+    assert.equal(metrics.totals.cachedTokens, 1000);
+    assert.equal(metrics.totals.cacheHitRatio, 0.5);
+    assert.equal(metrics.byModel.length, 2);
+    assert.equal(metrics.history.length, 2);
+    assert.equal(metrics.history[0].cacheHitRatio, 0.75);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

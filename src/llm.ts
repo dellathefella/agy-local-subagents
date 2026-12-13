@@ -142,6 +142,11 @@ export async function callLocalChatCompletion(params: {
       prompt_tokens?: number;
       completion_tokens?: number;
       total_tokens?: number;
+      cached_tokens?: number;
+      cache_read_input_tokens?: number;
+      prompt_tokens_details?: {
+        cached_tokens?: number;
+      };
     };
   };
 
@@ -158,6 +163,15 @@ export async function callLocalChatCompletion(params: {
       ? null
       : (choice.message.reasoning_content ?? null));
 
+  const promptTokens = json.usage?.prompt_tokens ?? 0;
+  const completionTokens = json.usage?.completion_tokens ?? 0;
+  const totalTokens = json.usage?.total_tokens ?? promptTokens + completionTokens;
+  const cachedTokens =
+    json.usage?.prompt_tokens_details?.cached_tokens ??
+    json.usage?.cached_tokens ??
+    json.usage?.cache_read_input_tokens ??
+    0;
+
   return {
     message: {
       role: "assistant",
@@ -165,11 +179,10 @@ export async function callLocalChatCompletion(params: {
       tool_calls: choice.message.tool_calls,
     },
     usage: {
-      promptTokens: json.usage?.prompt_tokens ?? 0,
-      completionTokens: json.usage?.completion_tokens ?? 0,
-      totalTokens:
-        json.usage?.total_tokens ??
-        (json.usage?.prompt_tokens ?? 0) + (json.usage?.completion_tokens ?? 0),
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      cachedTokens,
     },
     finishReason: choice.finish_reason ?? null,
   };

@@ -164,9 +164,12 @@ export async function runLocalSubagent(
         { role: "user", content: options.prompt },
       ],
       traces: [],
-      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0 },
+      usageHistory: [],
     };
   }
+  if (!session.usageHistory) session.usageHistory = [];
+  if (session.usage.cachedTokens === undefined) session.usage.cachedTokens = 0;
 
   // Persist initial session state immediately so it is inspectable even if aborted
   saveSession(session, sessionsDir);
@@ -186,6 +189,29 @@ export async function runLocalSubagent(
     promptTokens: 0,
     completionTokens: 0,
     totalTokens: 0,
+    cachedTokens: 0,
+  };
+
+  const recordUsage = (stepNum: number, u: TokenUsage) => {
+    const cached = u.cachedTokens ?? 0;
+    runUsage.promptTokens += u.promptTokens;
+    runUsage.completionTokens += u.completionTokens;
+    runUsage.totalTokens += u.totalTokens;
+    runUsage.cachedTokens = (runUsage.cachedTokens ?? 0) + cached;
+
+    session.usage.promptTokens += u.promptTokens;
+    session.usage.completionTokens += u.completionTokens;
+    session.usage.totalTokens += u.totalTokens;
+    session.usage.cachedTokens = (session.usage.cachedTokens ?? 0) + cached;
+
+    session.usageHistory!.push({
+      timestamp: new Date().toISOString(),
+      step: stepNum,
+      promptTokens: u.promptTokens,
+      completionTokens: u.completionTokens,
+      totalTokens: u.totalTokens,
+      cachedTokens: cached,
+    });
   };
 
   let finalOutput = "";
@@ -236,12 +262,7 @@ export async function runLocalSubagent(
         signal,
       });
 
-      runUsage.promptTokens += completion.usage.promptTokens;
-      runUsage.completionTokens += completion.usage.completionTokens;
-      runUsage.totalTokens += completion.usage.totalTokens;
-      session.usage.promptTokens += completion.usage.promptTokens;
-      session.usage.completionTokens += completion.usage.completionTokens;
-      session.usage.totalTokens += completion.usage.totalTokens;
+      recordUsage(step, completion.usage);
 
       const assistantMessage: ChatMessage = {
         role: "assistant",
@@ -302,12 +323,7 @@ export async function runLocalSubagent(
           timeoutMs,
           signal,
         });
-        runUsage.promptTokens += summary.usage.promptTokens;
-        runUsage.completionTokens += summary.usage.completionTokens;
-        runUsage.totalTokens += summary.usage.totalTokens;
-        session.usage.promptTokens += summary.usage.promptTokens;
-        session.usage.completionTokens += summary.usage.completionTokens;
-        session.usage.totalTokens += summary.usage.totalTokens;
+        recordUsage(step, summary.usage);
         finalOutput =
           summary.message.content?.trim() ||
           "(stopped early due to repeated identical tool calls)";
@@ -407,12 +423,7 @@ export async function runLocalSubagent(
           timeoutMs,
           signal,
         });
-        runUsage.promptTokens += summary.usage.promptTokens;
-        runUsage.completionTokens += summary.usage.completionTokens;
-        runUsage.totalTokens += summary.usage.totalTokens;
-        session.usage.promptTokens += summary.usage.promptTokens;
-        session.usage.completionTokens += summary.usage.completionTokens;
-        session.usage.totalTokens += summary.usage.totalTokens;
+        recordUsage(step, summary.usage);
         finalOutput = summary.message.content?.trim() || "(max steps reached)";
         session.messages.push({ role: "assistant", content: finalOutput });
         flushSession();

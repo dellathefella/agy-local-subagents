@@ -58,7 +58,7 @@ export function registerTask(params: {
       maxSteps: params.maxSteps,
       lastAction: "initializing",
       toolCallCount: 0,
-      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0 },
       doomLoopDetected: false,
     },
   };

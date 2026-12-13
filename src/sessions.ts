@@ -73,5 +73,168 @@ export function listSessions(
       messageCount: s.messages.length,
       toolCallCount: s.traces.length,
       totalTokens: s.usage.totalTokens,
+      cachedTokens: s.usage.cachedTokens ?? 0,
+      cacheHitRatio:
+        s.usage.promptTokens > 0
+          ? Number(((s.usage.cachedTokens ?? 0) / s.usage.promptTokens).toFixed(4))
+          : 0,
     }));
+}
+
+export interface HistoricalMetrics {
+  totals: {
+    sessions: number;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    cachedTokens: number;
+    cacheHitRatio: number;
+    toolCalls: number;
+  };
+  byModel: Array<{
+    model: string;
+    sessions: number;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    cachedTokens: number;
+    cacheHitRatio: number;
+  }>;
+  history: Array<{
+    sessionId: string;
+    timestamp: string;
+    agentName: string;
+    model: string;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    cachedTokens: number;
+    cacheHitRatio: number;
+  }>;
+}
+
+export function getHistoricalMetrics(
+  limit = 60,
+  dir = SESSIONS_DIR,
+): HistoricalMetrics {
+  const empty: HistoricalMetrics = {
+    totals: {
+      sessions: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      cachedTokens: 0,
+      cacheHitRatio: 0,
+      toolCalls: 0,
+    },
+    byModel: [],
+    history: [],
+  };
+
+  if (!fs.existsSync(dir)) return empty;
+  const files = fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => path.join(dir, f));
+
+  const sessions: SubagentSession[] = [];
+  for (const file of files) {
+    try {
+      sessions.push(JSON.parse(fs.readFileSync(file, "utf8")) as SubagentSession);
+    } catch {
+      // ignore corrupted session files
+    }
+  }
+
+  sessions.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+
+  const modelMap = new Map<
+    string,
+    {
+      model: string;
+      sessions: number;
+      promptTokens: number;
+      completionTokens: number;
+      totalTokens: number;
+      cachedTokens: number;
+    }
+  >();
+
+  let totalPrompt = 0;
+  let totalCompletion = 0;
+  let totalTokens = 0;
+  let totalCached = 0;
+  let totalToolCalls = 0;
+
+  for (const s of sessions) {
+    const prompt = s.usage?.promptTokens ?? 0;
+    const completion = s.usage?.completionTokens ?? 0;
+    const total = s.usage?.totalTokens ?? prompt + completion;
+    const cached = s.usage?.cachedTokens ?? 0;
+
+    totalPrompt += prompt;
+    totalCompletion += completion;
+    totalTokens += total;
+    totalCached += cached;
+    totalToolCalls += s.traces?.length ?? 0;
+
+    const existing = modelMap.get(s.model) ?? {
+      model: s.model,
+      sessions: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      cachedTokens: 0,
+    };
+    existing.sessions += 1;
+    existing.promptTokens += prompt;
+    existing.completionTokens += completion;
+    existing.totalTokens += total;
+    existing.cachedTokens += cached;
+    modelMap.set(s.model, existing);
+  }
+
+  const byModel = Array.from(modelMap.values())
+    .sort((a, b) => b.totalTokens - a.totalTokens)
+    .map((m) => ({
+      ...m,
+      cacheHitRatio:
+        m.promptTokens > 0
+          ? Number((m.cachedTokens / m.promptTokens).toFixed(4))
+          : 0,
+    }));
+
+  const history = sessions.slice(-limit).map((s) => {
+    const prompt = s.usage?.promptTokens ?? 0;
+    const completion = s.usage?.completionTokens ?? 0;
+    const total = s.usage?.totalTokens ?? prompt + completion;
+    const cached = s.usage?.cachedTokens ?? 0;
+    return {
+      sessionId: s.id,
+      timestamp: s.updatedAt,
+      agentName: s.agentName,
+      model: s.model,
+      promptTokens: prompt,
+      completionTokens: completion,
+      totalTokens: total,
+      cachedTokens: cached,
+      cacheHitRatio:
+        prompt > 0 ? Number((cached / prompt).toFixed(4)) : 0,
+    };
+  });
+
+  return {
+    totals: {
+      sessions: sessions.length,
+      promptTokens: totalPrompt,
+      completionTokens: totalCompletion,
+      totalTokens,
+      cachedTokens: totalCached,
+      cacheHitRatio:
+        totalPrompt > 0 ? Number((totalCached / totalPrompt).toFixed(4)) : 0,
+      toolCalls: totalToolCalls,
+    },
+    byModel,
+    history,
+  };
 }
