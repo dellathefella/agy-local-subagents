@@ -2,7 +2,9 @@
 
 OpenCode-style local model subagent delegation for **Google Antigravity (`agy`)** via the Model Context Protocol (MCP).
 
-Delegate focused codebase exploration, code review, refactoring, and parallel subtasks from `agy` (or any MCP client) to local OpenAI-compatible LLM servers (**Ollama**, **LM Studio**, **vLLM**, **llama.cpp**, etc.)—each running its own isolated multi-step tool-use loop and persistent session.
+Delegate focused codebase exploration, code review, refactoring, and parallel subtasks from `agy` (or any MCP client) to local OpenAI-compatible LLM servers (**Ollama**, **LM Studio**, **vLLM**, **llama.cpp**, **mlx-serve**, etc.)—each running its own isolated multi-step tool-use loop, 2-stage compaction, hardware concurrency caps, and persistent session.
+
+![agy-local-subagents Web UI Dashboard](docs/screenshots/dashboard-live.png)
 
 ## Features
 
@@ -177,9 +179,17 @@ Then add the `statusLine` block to `~/.gemini/antigravity-cli/settings.json` (or
 }
 ```
 
-## Pre-built Container Image (GHCR)
+## Pre-built Container Image (GHCR) & Docker Compose
 
 Multi-arch (`linux/amd64`, `linux/arm64`) images are automatically published to GitHub Container Registry on every push to `main`:
+
+```bash
+docker compose up -d
+# or with Podman:
+podman compose up -d
+```
+
+Or pull & run directly:
 
 ```bash
 podman pull ghcr.io/dellathefella/agy-local-subagents:latest
