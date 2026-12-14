@@ -14,7 +14,7 @@ LABEL org.opencontainers.image.description="OpenCode-style local model subagent 
 LABEL org.opencontainers.image.licenses="MIT"
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends git curl ca-certificates \
+  && apt-get install -y --no-install-recommends git curl ca-certificates python3 python3-venv python3-pip \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

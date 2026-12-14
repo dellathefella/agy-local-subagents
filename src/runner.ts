@@ -1,7 +1,7 @@
 import path from "node:path";
 import { loadConfig, resolveModel } from "./config.js";
 import { discoverAgents } from "./agents.js";
-import { executeWorkspaceTool, getEnabledToolSchemas } from "./tools.js";
+import { executeWorkspaceTool, getEnabledToolSchemas, getToolWorkspaceDir } from "./tools.js";
 import { callLocalChatCompletion } from "./llm.js";
 import { createSessionId, loadSession, saveSession } from "./sessions.js";
 import { finishTask, registerTask, updateTask } from "./registry.js";
@@ -346,6 +346,12 @@ export async function runLocalSubagent(
       agent.systemPrompt,
       `Workspace directory: ${workingDir}`,
     ];
+    if (agent.tools.bash || agent.tools.write) {
+      const toolWorkspace = getToolWorkspaceDir();
+      systemParts.push(
+        `Persistent tool workspace: ${toolWorkspace} ($AGY_TOOL_WORKSPACE; $AGY_TOOL_WORKSPACE/bin is on PATH). Put any session-installed CLIs, helper scripts, or Python virtualenvs ($AGY_TOOL_WORKSPACE/venvs/...) here instead of polluting the project repo.`,
+      );
+    }
     if (options.sharedContext?.trim()) {
       systemParts.push(`Shared Context:\n${options.sharedContext.trim()}`);
     }

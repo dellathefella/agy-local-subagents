@@ -1,10 +1,30 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import type { ToolName, WebSearchConfig } from "./types.js";
 
 const execAsync = promisify(exec);
+
+/**
+ * Returns the persistent tool workspace directory where subagents can install
+ * helper scripts, CLIs, or Python venvs without polluting the project repo.
+ * Ensures `<dir>/bin` and `<dir>/venvs` exist.
+ */
+export function getToolWorkspaceDir(): string {
+  const dir = path.resolve(
+    process.env.AGY_TOOL_WORKSPACE ||
+      path.join(os.homedir(), ".config", "agy-local-subagents", "tools"),
+  );
+  try {
+    fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "venvs"), { recursive: true });
+  } catch {
+    // Non-fatal if read-only filesystem
+  }
+  return dir;
+}
 
 const IGNORED_DIRS = new Set([
   ".git",
@@ -193,12 +213,19 @@ export function getEnabledToolSchemas(
 function resolveWorkspacePath(workingDir: string, target: string): string {
   const root = path.resolve(workingDir);
   const resolved = path.resolve(root, target);
-  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
-    throw new Error(
-      `Access denied: "${target}" resolves outside workspace "${root}"`,
-    );
+  if (resolved === root || resolved.startsWith(root + path.sep)) {
+    return resolved;
   }
-  return resolved;
+  const toolWorkspace = getToolWorkspaceDir();
+  if (
+    resolved === toolWorkspace ||
+    resolved.startsWith(toolWorkspace + path.sep)
+  ) {
+    return resolved;
+  }
+  throw new Error(
+    `Access denied: "${target}" resolves outside workspace "${root}" and tool workspace "${toolWorkspace}"`,
+  );
 }
 
 function globToRegExp(glob: string): RegExp {
@@ -490,9 +517,25 @@ export async function executeWorkspaceTool(
         const command = String(args.command ?? "").trim();
         if (!command) return { output: "Error: command is required", isError: true };
         const timeoutMs = Math.min(120_000, Math.max(1000, Number(args.timeoutMs ?? 30_000)));
+        const toolWorkspace = getToolWorkspaceDir();
+        const extraPaths = [
+          path.join(toolWorkspace, "bin"),
+          ...(process.env.AGY_EXTRA_PATH ? process.env.AGY_EXTRA_PATH.split(path.delimiter) : []),
+        ].filter(Boolean);
+        const existingPath = process.env.PATH ?? "";
+        const mergedPath = [...extraPaths, existingPath].filter(Boolean).join(path.delimiter);
+        const bashShell = process.platform !== "win32" && fs.existsSync("/bin/bash")
+          ? "/bin/bash"
+          : undefined;
         try {
           const { stdout, stderr } = await execAsync(command, {
             cwd: workingDir,
+            shell: bashShell,
+            env: {
+              ...process.env,
+              AGY_TOOL_WORKSPACE: toolWorkspace,
+              PATH: mergedPath,
+            },
             timeout: timeoutMs,
             maxBuffer: 2 * 1024 * 1024,
             signal,

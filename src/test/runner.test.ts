@@ -1311,7 +1311,7 @@ vllm:num_requests_waiting{engine="0",model_name="heteroclifford-27b-o1"} 1.0
 `;
   const parsed = parseVllmPrometheusMetrics(
     "heteroclifford-o1",
-    "http://10.0.1.121:8082/metrics",
+    "http://127.0.0.1:8082/metrics",
     prom,
   );
   assert.ok(parsed);
@@ -1322,4 +1322,45 @@ vllm:num_requests_waiting{engine="0",model_name="heteroclifford-27b-o1"} 1.0
   assert.equal(parsed.kvCacheUsagePerc, 0.235);
   assert.equal(parsed.requestsRunning, 3);
   assert.equal(parsed.requestsWaiting, 1);
+});
+
+test("supports persistent AGY_TOOL_WORKSPACE for helper scripts/venvs and runs bash with /bin/bash", async () => {
+  const workspace = makeTempDir("agy-ws-");
+  const toolWs = makeTempDir("agy-tool-ws-");
+  const prevToolWs = process.env.AGY_TOOL_WORKSPACE;
+  process.env.AGY_TOOL_WORKSPACE = toolWs;
+
+  try {
+    // Write a helper script into the tool workspace via the write tool
+    const scriptPath = path.join(toolWs, "bin", "hello-tool");
+    const wr = await executeWorkspaceTool(
+      "write",
+      { filePath: scriptPath, content: "#!/usr/bin/env bash\necho \"tool-ok:$1\"\n" },
+      workspace,
+    );
+    assert.equal(wr.isError, false, wr.output);
+
+    // Execute it directly via PATH + verify bash builtin `source` works
+    const res = await executeWorkspaceTool(
+      "bash",
+      {
+        command: `chmod +x "$AGY_TOOL_WORKSPACE/bin/hello-tool" && source <(echo 'FOO=bar') && hello-tool "$FOO"`,
+      },
+      workspace,
+    );
+    assert.equal(res.isError, false, res.output);
+    assert.match(res.output, /tool-ok:bar/);
+
+    // Arbitrary paths outside both workspace and tool workspace must still be denied
+    const outside = await executeWorkspaceTool(
+      "read",
+      { filePath: "/etc/hostname" },
+      workspace,
+    );
+    assert.equal(outside.isError, true);
+    assert.match(outside.output, /Access denied/);
+  } finally {
+    if (prevToolWs === undefined) delete process.env.AGY_TOOL_WORKSPACE;
+    else process.env.AGY_TOOL_WORKSPACE = prevToolWs;
+  }
 });
