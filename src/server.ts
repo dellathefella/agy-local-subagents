@@ -412,6 +412,12 @@ export function createMcpServer(): McpServer {
               .max(200)
               .optional()
               .describe("Optional. Omit to use the agent's configured step budget (default 60)."),
+            reasoningEffort: z
+              .enum(["minimal", "low", "medium", "high", "xhigh"])
+              .optional()
+              .describe(
+                "Override reasoning_effort for thinking-capable models (use 'low' or 'medium' on DeepSeek reviews/audits to avoid runaway thinking tokens).",
+              ),
             noCache: z.boolean().optional(),
           }),
         )
@@ -430,6 +436,7 @@ export function createMcpServer(): McpServer {
           modelOverride: t.model,
           preallocatedSessionId: preId,
           maxStepsOverride: t.maxSteps,
+          reasoningEffortOverride: t.reasoningEffort,
           sharedContext,
           noCache: t.noCache,
         });
