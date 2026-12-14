@@ -286,6 +286,117 @@ export async function callLocalChatCompletion(params: {
   };
 }
 
+export interface VllmEngineMetrics {
+  provider: string;
+  metricsUrl: string;
+  modelName?: string;
+  prefixCacheHits: number;
+  prefixCacheQueries: number;
+  prefixCacheHitRatio: number | null;
+  kvCacheUsagePerc: number | null;
+  requestsRunning: number | null;
+  requestsWaiting: number | null;
+}
+
+export function parseVllmPrometheusMetrics(
+  provider: string,
+  metricsUrl: string,
+  text: string,
+): VllmEngineMetrics | null {
+  let hits = 0;
+  let queries = 0;
+  let hasPrefixMetrics = false;
+  let kvUsage: number | null = null;
+  let reqRunning: number | null = null;
+  let reqWaiting: number | null = null;
+  let modelName: string | undefined;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = line.match(
+      /^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/,
+    );
+    if (!match) continue;
+    const [, name, labels = "", valStr] = match;
+    const val = Number(valStr);
+    if (!Number.isFinite(val)) continue;
+
+    if (!modelName && labels) {
+      const mLabel = labels.match(/model_name="([^"]+)"/);
+      if (mLabel) modelName = mLabel[1];
+    }
+
+    if (
+      name === "vllm:prefix_cache_hits_total" ||
+      name === "vllm:gpu_prefix_cache_hits_total" ||
+      name === "vllm:prefix_cache_hits"
+    ) {
+      hits += val;
+      hasPrefixMetrics = true;
+    } else if (
+      name === "vllm:prefix_cache_queries_total" ||
+      name === "vllm:gpu_prefix_cache_queries_total" ||
+      name === "vllm:prefix_cache_queries"
+    ) {
+      queries += val;
+      hasPrefixMetrics = true;
+    } else if (
+      name === "vllm:kv_cache_usage_perc" ||
+      name === "vllm:gpu_cache_usage_perc"
+    ) {
+      kvUsage = val;
+    } else if (name === "vllm:num_requests_running") {
+      reqRunning = (reqRunning ?? 0) + val;
+    } else if (name === "vllm:num_requests_waiting") {
+      reqWaiting = (reqWaiting ?? 0) + val;
+    }
+  }
+
+  if (!hasPrefixMetrics && kvUsage === null && reqRunning === null) {
+    return null;
+  }
+
+  return {
+    provider,
+    metricsUrl,
+    modelName,
+    prefixCacheHits: Math.round(hits),
+    prefixCacheQueries: Math.round(queries),
+    prefixCacheHitRatio:
+      queries > 0 ? Number((hits / queries).toFixed(4)) : null,
+    kvCacheUsagePerc: kvUsage !== null ? Number(kvUsage.toFixed(4)) : null,
+    requestsRunning: reqRunning,
+    requestsWaiting: reqWaiting,
+  };
+}
+
+export async function probeVllmMetrics(
+  providerName: string,
+  baseURL: string,
+  apiKey?: string,
+  timeoutMs = 1500,
+): Promise<VllmEngineMetrics | null> {
+  const root = baseURL.replace(/\/+$/, "").replace(/\/v1$/, "");
+  const metricsUrl = `${root}/metrics`;
+  const headers: Record<string, string> = {};
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(metricsUrl, { headers, signal: controller.signal });
+    if (!res.ok) return null;
+    const text = await res.text();
+    if (!text.includes("vllm:")) return null;
+    return parseVllmPrometheusMetrics(providerName, metricsUrl, text);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function probeLocalModels(
   providerName: string,
   baseURL: string,

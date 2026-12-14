@@ -22,7 +22,7 @@ import { cancelTask, listActiveTasks } from "../registry.js";
 import { getHistoricalMetrics, loadSession, saveSession } from "../sessions.js";
 import { acquireModelSlot, getModelSlotStats } from "../limiter.js";
 import { getCacheStats } from "../cache.js";
-import { splitThinkTags } from "../llm.js";
+import { parseVllmPrometheusMetrics, splitThinkTags } from "../llm.js";
 import { startHttpServer } from "../server.js";
 
 function makeTempDir(prefix: string): string {
@@ -1297,4 +1297,29 @@ test("websearch HTML parser, htmlToReadableText, and webfetch SSRF protection wo
   );
   assert.equal(blocked.isError, true);
   assert.match(blocked.output, /Access denied/);
+});
+
+test("parses vLLM Prometheus /metrics prefix_cache_hits_total and kv_cache_usage_perc", () => {
+  const prom = `
+# HELP vllm:prefix_cache_hits_total Prefix cache hits
+# TYPE vllm:prefix_cache_hits_total counter
+vllm:prefix_cache_hits_total{engine="0",model_name="heteroclifford-27b-o1"} 8.5e+06
+vllm:prefix_cache_queries_total{engine="0",model_name="heteroclifford-27b-o1"} 1.0e+07
+vllm:kv_cache_usage_perc{engine="0",model_name="heteroclifford-27b-o1"} 0.235
+vllm:num_requests_running{engine="0",model_name="heteroclifford-27b-o1"} 3.0
+vllm:num_requests_waiting{engine="0",model_name="heteroclifford-27b-o1"} 1.0
+`;
+  const parsed = parseVllmPrometheusMetrics(
+    "heteroclifford-o1",
+    "http://10.0.1.121:8082/metrics",
+    prom,
+  );
+  assert.ok(parsed);
+  assert.equal(parsed.modelName, "heteroclifford-27b-o1");
+  assert.equal(parsed.prefixCacheHits, 8_500_000);
+  assert.equal(parsed.prefixCacheQueries, 10_000_000);
+  assert.equal(parsed.prefixCacheHitRatio, 0.85);
+  assert.equal(parsed.kvCacheUsagePerc, 0.235);
+  assert.equal(parsed.requestsRunning, 3);
+  assert.equal(parsed.requestsWaiting, 1);
 });

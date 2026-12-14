@@ -961,6 +961,15 @@ export function renderDashboardHtml(): string {
 
           <div class="card">
             <div class="card-header">
+              <h2>Live vLLM Engine Prefix-Cache &amp; GPU KV (/metrics)</h2>
+            </div>
+            <div id="vllmEnginesContainer" class="grid-2">
+              <div class="empty-state">No reachable vLLM /metrics endpoints detected.</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
               <h2>Breakdown by Model</h2>
             </div>
             <div id="metricsByModel" class="table-wrap"></div>
@@ -1318,6 +1327,28 @@ export function renderDashboardHtml(): string {
 
           document.getElementById("metricsChart").innerHTML =
             '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' + grid + bars + poly + '</svg>';
+        }
+
+        const engines = d.vllmEngines || [];
+        if (!engines.length) {
+          document.getElementById("vllmEnginesContainer").innerHTML = '<div class="empty-state">No reachable vLLM /metrics endpoints detected right now.</div>';
+        } else {
+          document.getElementById("vllmEnginesContainer").innerHTML = engines.map((e) => {
+            const hitPct = e.prefixCacheHitRatio !== null ? Math.round(e.prefixCacheHitRatio * 100) : 0;
+            const kvPct = e.kvCacheUsagePerc !== null ? (e.kvCacheUsagePerc * 100).toFixed(1) + "%" : "—";
+            return '<div class="provider-card online">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
+                '<strong>' + esc(e.provider) + (e.modelName ? ' <span class="muted mono">(' + esc(e.modelName) + ')</span>' : '') + '</strong>' +
+                '<span class="pill green">' + fmtPct(e.prefixCacheHitRatio) + ' prefix hit</span>' +
+              '</div>' +
+              '<div class="progress-bar" style="width:100%;margin:4px 0 8px;"><div class="progress-fill" style="width:' + hitPct + '%;background:#10b981;"></div></div>' +
+              '<div class="muted mono" style="font-size:11.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">' +
+                '<span>hits/queries: ' + fmtNum(e.prefixCacheHits) + ' / ' + fmtNum(e.prefixCacheQueries) + '</span>' +
+                '<span>KV used: ' + kvPct + '</span>' +
+                '<span>req: ' + (e.requestsRunning ?? 0) + ' run / ' + (e.requestsWaiting ?? 0) + ' wait</span>' +
+              '</div>' +
+            '</div>';
+          }).join("");
         }
 
         const models = d.byModel || [];

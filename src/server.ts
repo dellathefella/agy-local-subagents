@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { loadConfig, redactConfig, resolveModel, saveConfigPatch } from "./config.js";
 import { discoverAgents } from "./agents.js";
-import { probeLocalModels } from "./llm.js";
+import { probeLocalModels, probeVllmMetrics } from "./llm.js";
 import { runLocalSubagent } from "./runner.js";
 import {
   createSessionId,
@@ -762,13 +762,35 @@ export function createMcpServer(): McpServer {
     },
     async ({ limit }) => {
       const cfg = loadConfig(process.cwd());
+      const metrics = getHistoricalMetrics(limit);
+      const vllmEngines = (
+        await Promise.all(
+          Object.entries(cfg.providers).map(([name, p]) =>
+            probeVllmMetrics(name, p.baseURL, p.apiKey),
+          ),
+        )
+      ).filter((x): x is NonNullable<typeof x> => x !== null);
+
+      // Enrich byModel rows that lack per-turn cached_tokens with live vLLM prefix-cache ratio
+      for (const m of metrics.byModel) {
+        if (m.cacheHitRatio === null) {
+          const prov = m.model.split("/")[0];
+          const eng = vllmEngines.find((e) => e.provider === prov);
+          if (eng && eng.prefixCacheHitRatio !== null) {
+            m.cacheHitRatio = eng.prefixCacheHitRatio;
+            m.cachedTokens = eng.prefixCacheHits;
+          }
+        }
+      }
+
       return {
         content: [
           {
             type: "text",
             text: JSON.stringify(
               {
-                ...getHistoricalMetrics(limit),
+                ...metrics,
+                vllmEngines,
                 resultCache: getCacheStats(cfg.cache?.enabled !== false),
               },
               null,
@@ -902,10 +924,31 @@ export async function startHttpServer(
         Math.max(1, Number(url.searchParams.get("limit") || 60)),
       );
       const cfg = loadConfig(process.cwd());
+      const metrics = getHistoricalMetrics(limit);
+      const vllmEngines = (
+        await Promise.all(
+          Object.entries(cfg.providers).map(([name, p]) =>
+            probeVllmMetrics(name, p.baseURL, p.apiKey),
+          ),
+        )
+      ).filter((x): x is NonNullable<typeof x> => x !== null);
+
+      for (const m of metrics.byModel) {
+        if (m.cacheHitRatio === null) {
+          const prov = m.model.split("/")[0];
+          const eng = vllmEngines.find((e) => e.provider === prov);
+          if (eng && eng.prefixCacheHitRatio !== null) {
+            m.cacheHitRatio = eng.prefixCacheHitRatio;
+            m.cachedTokens = eng.prefixCacheHits;
+          }
+        }
+      }
+
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
-          ...getHistoricalMetrics(limit),
+          ...metrics,
+          vllmEngines,
           resultCache: getCacheStats(cfg.cache?.enabled !== false),
         }),
       );
