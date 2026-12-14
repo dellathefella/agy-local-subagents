@@ -176,3 +176,25 @@ Then add the `statusLine` block to `~/.gemini/antigravity-cli/settings.json` (or
   }
 }
 ```
+
+## Pre-built Container Image (GHCR)
+
+Multi-arch (`linux/amd64`, `linux/arm64`) images are automatically published to GitHub Container Registry on every push to `main`:
+
+```bash
+podman pull ghcr.io/dellathefella/agy-local-subagents:latest
+```
+
+Run directly with Podman or Docker:
+
+```bash
+podman run -d --name agy-local-subagents --network=host --restart=unless-stopped \
+  -v "$HOME/.config/opencode:/root/.config/opencode:ro" \
+  -v "$HOME/.config/agy-local-subagents:/root/.config/agy-local-subagents:rw" \
+  -v "$HOME:$HOME:rw" \
+  ghcr.io/dellathefella/agy-local-subagents:latest
+```
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

@@ -9,6 +9,10 @@ RUN npm run build
 
 FROM node:22-slim AS runtime
 
+LABEL org.opencontainers.image.source="https://github.com/dellathefella/agy-local-subagents"
+LABEL org.opencontainers.image.description="OpenCode-style local model subagent delegation MCP server for Google Antigravity (agy)"
+LABEL org.opencontainers.image.licenses="MIT"
+
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git curl ca-certificates \
   && rm -rf /var/lib/apt/lists/*
