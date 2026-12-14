@@ -771,7 +771,7 @@ export function renderDashboardHtml(): string {
         </div>
         <div>
           <div class="brand-title">agy-local-subagents</div>
-          <div class="brand-sub" id="versionPill">v0.3.0 · Podman MCP</div>
+          <div class="brand-sub" id="versionPill">v0.1.0 · Podman MCP</div>
         </div>
       </div>
 

@@ -50,7 +50,7 @@ function formatDelegateResult(res: DelegateResult): string {
 export function createMcpServer(): McpServer {
   const server = new McpServer({
     name: "agy-local-subagents",
-    version: "0.2.0",
+    version: "0.1.0",
   });
 
   server.tool(
@@ -1032,7 +1032,7 @@ export async function startHttpServer(
         JSON.stringify({
           status: "ok",
           name: "agy-local-subagents",
-          version: "0.3.0",
+          version: "0.1.0",
           activeTasksCount: getActiveTaskCount(),
           defaultModel: config.defaultModel,
           loadedOpenCodeConfigs: config.loadedOpenCodeConfigs ?? [],
