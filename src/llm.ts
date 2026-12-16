@@ -1,3 +1,5 @@
+import http from "node:http";
+import https from "node:https";
 import type {
   ChatMessage,
   ResolvedModel,
@@ -5,6 +7,83 @@ import type {
   ToolCall,
 } from "./types.js";
 import type { OpenAIToolSchema } from "./tools.js";
+
+interface HttpJsonResponse {
+  status: number;
+  ok: boolean;
+  body: string;
+}
+
+/**
+ * Performs an HTTP(S) POST using Node's native http/https modules instead of
+ * undici's fetch(), avoiding undici's hardcoded 300s `UND_ERR_HEADERS_TIMEOUT`
+ * when local reasoning models take >5 minutes to finish a non-streaming step.
+ */
+function postJsonNoHeadersTimeout(
+  urlStr: string,
+  headers: Record<string, string>,
+  payload: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<HttpJsonResponse> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("Task cancelled"));
+      return;
+    }
+
+    const parsed = new URL(urlStr);
+    const transport = parsed.protocol === "https:" ? https : http;
+    const payloadBuf = Buffer.from(payload, "utf8");
+
+    let settled = false;
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+      fn();
+    };
+
+    const req = transport.request(
+      parsed,
+      {
+        method: "POST",
+        agent: false, // Force fresh socket (Connection: close) to avoid uvicorn keep-alive resets
+        headers: {
+          ...headers,
+          "Content-Length": String(payloadBuf.byteLength),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const status = res.statusCode ?? 0;
+          const body = Buffer.concat(chunks).toString("utf8");
+          done(() => resolve({ status, ok: status >= 200 && status < 300, body }));
+        });
+        res.on("error", (err) => done(() => reject(err)));
+      },
+    );
+
+    const onAbort = () => {
+      req.destroy(new Error("Task cancelled"));
+      done(() => reject(new Error("Task cancelled")));
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      const err = new Error(`Request timed out after ${timeoutMs}ms`);
+      req.destroy(err);
+      done(() => reject(err));
+    }, timeoutMs);
+
+    req.on("error", (err) => done(() => reject(err)));
+    req.write(payloadBuf);
+    req.end();
+  });
+}
 
 export interface ChatCompletionResponse {
   message: {
@@ -128,7 +207,7 @@ export async function callLocalChatCompletion(params: {
 
   const maxAttempts = 3;
   const serializedBody = JSON.stringify(body);
-  let response: Response | undefined;
+  let response: HttpJsonResponse | undefined;
   let lastError: Error | undefined;
   let attemptStartedAt = Date.now();
 
@@ -138,29 +217,24 @@ export async function callLocalChatCompletion(params: {
     }
     attemptStartedAt = Date.now();
 
-    const timeoutController = new AbortController();
-    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
-    const combinedSignal = signal
-      ? AbortSignal.any([timeoutController.signal, signal])
-      : timeoutController.signal;
-
     try {
-      response = await fetch(url, {
-        method: "POST",
+      response = await postJsonNoHeadersTimeout(
+        url,
         headers,
-        body: serializedBody,
-        signal: combinedSignal,
-      });
+        serializedBody,
+        timeoutMs,
+        signal,
+      );
     } catch (err: unknown) {
-      clearTimeout(timer);
       if (signal?.aborted) {
         throw new Error("Task cancelled");
       }
-      const e = err as Error & { cause?: { code?: string; message?: string } };
+      const e = err as Error & { code?: string; cause?: { code?: string; message?: string } };
+      const codeDetail = e.code ? ` (${e.code})` : "";
       const causeDetail = e.cause
         ? ` (${[e.cause.code, e.cause.message].filter(Boolean).join(": ")})`
         : "";
-      const msg = `${e instanceof Error ? e.message : String(err)}${causeDetail}`;
+      const msg = `${e instanceof Error ? e.message : String(err)}${codeDetail}${causeDetail}`;
       lastError = new Error(
         `Failed to reach local model server "${model.providerName}" at ${url}: ${msg}`,
       );
@@ -169,8 +243,6 @@ export async function callLocalChatCompletion(params: {
         continue;
       }
       throw lastError;
-    } finally {
-      clearTimeout(timer);
     }
 
     if (
@@ -181,7 +253,6 @@ export async function callLocalChatCompletion(params: {
         response.status === 504) &&
       attempt < maxAttempts
     ) {
-      await response.text().catch(() => "");
       await new Promise((r) => setTimeout(r, 500 * attempt));
       continue;
     }
@@ -194,13 +265,12 @@ export async function callLocalChatCompletion(params: {
   }
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
     throw new Error(
-      `Local model server "${model.providerName}" (${model.modelId}) returned HTTP ${response.status}: ${text.slice(0, 500)}`,
+      `Local model server "${model.providerName}" (${model.modelId}) returned HTTP ${response.status}: ${response.body.slice(0, 500)}`,
     );
   }
 
-  const json = (await response.json()) as {
+  const json = JSON.parse(response.body) as {
     choices?: Array<{
       message?: {
         role?: string;

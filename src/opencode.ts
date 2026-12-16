@@ -194,14 +194,14 @@ export function loadOpenCodeOverlay(workingDir?: string): {
         timeoutMs = settings.timeout;
       } else if (settings?.timeout === false) {
         // OpenCode uses `timeout: false` for long-running local reasoning engines
-        timeoutMs = 600_000;
+        timeoutMs = 1_800_000;
       } else if (
         "headerTimeout" in (settings ?? {}) &&
         typeof (settings as { headerTimeout?: number }).headerTimeout === "number"
       ) {
         timeoutMs = Math.min(
           (settings as { headerTimeout: number }).headerTimeout,
-          600_000,
+          1_800_000,
         );
       }
 
